@@ -1,0 +1,52 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Working rules
+
+- Claude writes the test code, and it must match the style of the existing codebase.
+- Do not add comments.
+- Do only the task that was asked. Do not do any other work.
+- Do not run any git operation without an explicit request or approval.
+
+## Commands
+
+```sh
+uv sync
+uv run pytest
+uv run pytest tests/test_lexer.py
+uv run pytest tests/test_lexer.py::NumberTest::test_integers
+uv run ruff check
+uv run tinysqlpy
+uv build
+```
+
+Ruff is not a project dependency, so `uv run ruff` relies on a `ruff` found on `PATH`.
+
+## Architecture
+
+A SQLite tokenizer in Python (3.12+, no runtime dependencies), modeled on the `minisqlite-sql` crate linked at the top of `kw.py` and `tk.py`. Lexing behavior follows SQLite.
+
+`Lexer(sql).tokenize()` in `lx.py` returns a list of `Token` (`tk.py`) that always ends with `EOF`. Whitespace and comments are dropped. Identifier-like words are classified through `lookup()` in `kw.py`, which also defines which keywords are reserved or join keywords.
+
+`start` and `end` on a `Token` index into the source string, and `token.text(src)` returns the raw slice. `value` holds the decoded form, and its type depends on `kind`:
+
+| `kind` | `value` |
+| --- | --- |
+| `KEYWORD` | `Keyword` |
+| `INTEGER`, `REAL` | `int`, `float` |
+| `STR` | `str` with quotes removed and escapes resolved |
+| `BLOB` | `bytes` |
+| `QUOTED_IDENT` | `(str, QuoteKind)` |
+| `PARAM` | `("anonymous", None)`, `("numbered", int)` or `("named", str)`, where the name keeps its sigil |
+| `IDENT`, operators, `EOF` | `None` |
+
+Lexing errors are raised as `ValueError`, and tests match on the message text.
+
+Operators are matched longest first from the `OPERATORS` table (up to 3 characters), so a new operator needs a `TokenKind` member and a table entry.
+
+## Style
+
+- Code is hand-formatted: the Ruff formatter is disabled for all Python files, so do not run it. Line length is 130.
+- One-line compound statements (`if x: return y`, `a; b`) are used deliberately (`E701` and `E702` are ignored).
+- Tests are `unittest.TestCase` classes run by pytest. They are table-driven, with several cases per line and `subTest` for each case. Lexer tests extend `LexerTestCase` and use its `lex`, `assert_token` and `assert_error` helpers.

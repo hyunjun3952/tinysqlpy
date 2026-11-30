@@ -132,8 +132,8 @@ class QuotedIdentifierTest(LexerTestCase):
     def test_quote_kinds(self):
         for sql, value in [
             ('"a b"', ("a b", QuoteKind.DOUBLE)), ('"a""b"', ('a"b', QuoteKind.DOUBLE)), ('""', ("", QuoteKind.DOUBLE)),
-            ("`select`", ("select", QuoteKind.Backtick)), ("`a``b`", ("a`b", QuoteKind.Backtick)),
-            ("[a b]", ("a b", QuoteKind.Bracket)), ("[a[b]", ("a[b", QuoteKind.Bracket)),
+            ("`select`", ("select", QuoteKind.Backtick)), ("`a``b`", ("a`b", QuoteKind.BACKTICK)),
+            ("[a b]", ("a b", QuoteKind.Bracket)), ("[a[b]", ("a[b", QuoteKind.BRACKET)),
         ]:
             self.assert_token(sql, T.QUOTED_IDENT, value)
 
