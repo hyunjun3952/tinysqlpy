@@ -9,38 +9,38 @@ class QuoteKind(Enum):
     Backtick = auto()
 
 class TokenKind(Enum):
-    INTEGER = auto()
-    REAL = auto()
-    STR = auto()
-    BLOB = auto()
-    IDENT = auto()
-    QUOTED_IDENT = auto()
-    KEYWORD = auto()
-    PARAM = auto()
-    PLUS = auto()
-    MINUS = auto()
-    STAR = auto()
-    SLASH = auto()
-    PERCENT = auto()
-    CONCAT = auto()
-    AMP = auto()
-    PIPE = auto()
-    TILDE = auto()
-    SHL = auto()
-    SHR = auto()
-    ARROW = auto()
-    ARROW2 = auto()
-    EQ = auto()
-    NE = auto()
-    LT = auto()
-    LTE = auto()
-    GT = auto()
-    GTE = auto()
-    LPAREN = auto()
-    RPAREN = auto()
-    COMMA = auto()
-    DOT = auto()
-    SEMICOLON = auto()
+    INTEGER = auto()       # 42, 0x2A
+    REAL = auto()          # 1.5, .5, 1e3
+    STR = auto()           # 'abc'
+    BLOB = auto()          # x'0AFF'
+    IDENT = auto()         # users
+    QUOTED_IDENT = auto()  # "a b", `a b`, [a b]
+    KEYWORD = auto()       # SELECT, from
+    PARAM = auto()         # ?, ?1, :name, @name, $name
+    PLUS = auto()          # +
+    MINUS = auto()         # -
+    STAR = auto()          # *
+    SLASH = auto()         # /
+    PERCENT = auto()       # %
+    CONCAT = auto()        # ||
+    AMP = auto()           # &
+    PIPE = auto()          # |
+    TILDE = auto()         # ~
+    SHL = auto()           # <<
+    SHR = auto()           # >>
+    ARROW = auto()         # ->
+    ARROW2 = auto()        # ->>
+    EQ = auto()            # =, ==
+    NE = auto()            # !=, <>
+    LT = auto()            # <
+    LTE = auto()           # <=
+    GT = auto()            # >
+    GTE = auto()           # >=
+    LPAREN = auto()        # (
+    RPAREN = auto()        # )
+    COMMA = auto()         # ,
+    DOT = auto()           # .
+    SEMICOLON = auto()     # ;
     EOF = auto()
 
 @dataclass
