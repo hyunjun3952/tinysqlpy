@@ -26,13 +26,13 @@ class KeywordPropertyTest(unittest.TestCase):
         self.assertEqual(as_str(Keyword.CURRENT_DATE), "CURRENT_DATE")
 
     def test_reserved(self):
-        for keyword in [Keyword.ADD, Keyword.SELECT, Keyword.FROM, Keyword.WHERE, Keyword.WITH]:
+        for keyword in [Keyword.ADD, Keyword.SELECT, Keyword.FROM, Keyword.WHERE, Keyword.NOTHING]:
             with self.subTest(keyword=keyword):
                 self.assertTrue(is_reserved(keyword))
                 self.assertFalse(can_be_identifier(keyword))
 
     def test_not_reserved(self):
-        for keyword in [Keyword.ABORT, Keyword.KEY, Keyword.LEFT, Keyword.ROW, Keyword.WITHOUT]:
+        for keyword in [Keyword.ABORT, Keyword.KEY, Keyword.LEFT, Keyword.ROW, Keyword.WITH, Keyword.WITHOUT]:
             with self.subTest(keyword=keyword):
                 self.assertFalse(is_reserved(keyword))
                 self.assertTrue(can_be_identifier(keyword))

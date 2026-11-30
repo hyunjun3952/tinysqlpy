@@ -1,7 +1,8 @@
+import re
 import unittest
 
 from tinysqlpy.kw import Keyword
-from tinysqlpy.lx import Lexer
+from tinysqlpy.lx import Lexer, SQLError
 from tinysqlpy.tk import QuoteKind, Token
 from tinysqlpy.tk import TokenKind as T
 
@@ -18,8 +19,12 @@ class LexerTestCase(unittest.TestCase):
             self.assertEqual(tokens, [Token(kind, 0, len(sql), value), Token(T.EOF, len(sql), len(sql))])
 
     def assert_error(self, sql, message):
-        with self.subTest(sql=sql), self.assertRaisesRegex(ValueError, message):
+        with self.subTest(sql=sql), self.assertRaisesRegex(SQLError, message):
             Lexer(sql).tokenize()
+
+    # The quoted text is compared too, so a bad token that ends too early or too late is caught.
+    def assert_unrecognized(self, sql, token):
+        self.assert_error(sql, re.escape(f'unrecognized token: "{token}"'))
 
 
 class TokenizeTest(LexerTestCase):
@@ -50,7 +55,7 @@ class TokenizeTest(LexerTestCase):
 class TriviaTest(LexerTestCase):
     def test_whitespace(self):
         self.assertEqual(self.lex("\N{ZERO WIDTH NO-BREAK SPACE} \t\n\f\r1"), [(T.INTEGER, "1")])
-        self.assert_error("\v1", "unrecognized token")
+        self.assert_unrecognized("\v1", "\v")
 
     def test_line_comment(self):
         self.assertEqual(self.lex("1 -- two ' /*\n3 --"), [(T.INTEGER, "1"), (T.INTEGER, "3")])
@@ -100,6 +105,12 @@ class NumberTest(LexerTestCase):
     def test_integer_too_big_becomes_real(self):
         self.assert_token("9223372036854775808", T.REAL, 2.0**63)
 
+    # 5000 digits is past the length Python's int() accepts, which must not leak out as an error.
+    def test_very_long_integers(self):
+        self.assert_token("1" * 5000, T.REAL, float("inf"))
+        for sql, value in [("0" * 5000, 0), ("0" * 5000 + "7", 7), ("0" * 5000 + "9223372036854775807", 2**63 - 1)]:
+            self.assert_token(sql, T.INTEGER, value)
+
     def test_hex_is_signed_64_bit(self):
         for sql, value in [
             ("0x0", 0), ("0X1f", 31), ("0x7FFFFFFFFFFFFFFF", 2**63 - 1), ("0x8000000000000000", -(2**63)),
@@ -114,8 +125,11 @@ class NumberTest(LexerTestCase):
         self.assertEqual(self.lex("a.b"), [(T.IDENT, "a"), (T.DOT, "."), (T.IDENT, "b")])
 
     def test_number_followed_by_identifier_character(self):
-        for sql in ["1a", "1_000", "1e", "1e+", "0x", "0xg", "1.5x", "1$", "1é"]:
-            self.assert_error(sql, "number followed by identifier character")
+        for sql, token in [
+            ("1a", "1a"), ("1_000", "1_000"), ("1e", "1e"), ("1e+", "1e"), ("0x", "0x"), ("0xg", "0xg"),
+            ("1.5x", "1.5x"), ("1$", "1$"), ("1é", "1é"), ("1abc+2", "1abc"),
+        ]:
+            self.assert_unrecognized(sql, token)
 
 
 class StringTest(LexerTestCase):
@@ -125,7 +139,7 @@ class StringTest(LexerTestCase):
 
     def test_unterminated(self):
         for sql in ["'", "'abc", "'abc''", "'''"]:
-            self.assert_error(sql, "unterminated string literal")
+            self.assert_unrecognized(sql, sql)
 
 
 class QuotedIdentifierTest(LexerTestCase):
@@ -139,10 +153,10 @@ class QuotedIdentifierTest(LexerTestCase):
 
     def test_unterminated(self):
         for sql in ['"', '"abc', '"abc""', "`abc", "[abc"]:
-            self.assert_error(sql, "unterminated quoted identifier")
+            self.assert_unrecognized(sql, sql)
 
     def test_bracket_has_no_escape(self):
-        self.assert_error("[a]]b]", "unrecognized token")
+        self.assert_unrecognized("[a]]b]", "]")
 
 
 class BlobTest(LexerTestCase):
@@ -152,25 +166,26 @@ class BlobTest(LexerTestCase):
 
     def test_unterminated(self):
         for sql in ["x'", "x'0", "x'0a"]:
-            self.assert_error(sql, "unterminated blob literal")
+            self.assert_unrecognized(sql, sql)
 
     def test_malformed(self):
-        for sql in ["x'0g'", "x'0g", "x' 00'"]:
-            self.assert_error(sql, "malformed blob literal")
+        for sql, token in [("x'0g'", "x'0g'"), ("x'0g", "x'0g"), ("x' 00'", "x' 00'"), ("x'0g' 1", "x'0g'")]:
+            self.assert_unrecognized(sql, token)
 
     def test_odd_number_of_digits(self):
-        self.assert_error("x'0'", "odd number of hex digits")
+        for sql, token in [("x'0'", "x'0'"), ("x'0' 1", "x'0'")]:
+            self.assert_unrecognized(sql, token)
 
 
 class ParameterTest(LexerTestCase):
     def test_question_mark(self):
         self.assert_token("?", T.PARAM, ("anonymous", None))
-        for sql, number in [("?1", 1), ("?007", 7), ("?32766", 32766)]:
+        for sql, number in [("?1", 1), ("?007", 7), ("?32766", 32766), ("?" + "0" * 5000 + "1", 1)]:
             self.assert_token(sql, T.PARAM, ("numbered", number))
 
     def test_number_out_of_range(self):
-        for sql in ["?0", "?32767"]:
-            self.assert_error(sql, "parameter number out of range")
+        for sql in ["?0", "?00000", "?32767", "?100000", "?" + "1" * 5000]:
+            self.assert_error(sql, r"variable number must be between \?1 and \?32766")
 
     def test_only_ascii_digits_are_numbers(self):
         self.assertEqual(self.lex("?²"), [(T.PARAM, "?"), (T.IDENT, "²")])
@@ -180,8 +195,8 @@ class ParameterTest(LexerTestCase):
             self.assert_token(sql, T.PARAM, ("named", sql))
 
     def test_missing_name(self):
-        for sql in [":", "@", "$", ": a", "::a"]:
-            self.assert_error(sql, "has no name")
+        for sql, token in [(":", ":"), ("@", "@"), ("$", "$"), (": a", ":"), ("::a", ":")]:
+            self.assert_unrecognized(sql, token)
 
 
 class OperatorTest(LexerTestCase):
@@ -202,7 +217,7 @@ class OperatorTest(LexerTestCase):
 
     def test_unknown_characters(self):
         for sql in ["!", "! =", "^", "{", "]", "#", "\\", "\x00"]:
-            self.assert_error(sql, "unrecognized token")
+            self.assert_unrecognized(sql, sql[0])
 
 
 if __name__ == "__main__":

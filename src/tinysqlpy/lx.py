@@ -17,6 +17,8 @@ OPERATORS = {
 MAX_PARAM_NUMBER = 32766
 
 
+class SQLError(ValueError): pass
+
 class Lexer:
     def __init__(self, text: str):
         self.src = text
@@ -60,66 +62,73 @@ class Lexer:
         if keyword is not None: return TokenKind.KEYWORD, keyword
         return TokenKind.IDENT, None
 
+    def unrecognized(self, start: int) -> SQLError: return SQLError(f'unrecognized token: "{self.src[start:self.pos]}"')
+
     def string_literal(self):
-        self.pos += 1; value = []
+        start = self.pos; self.pos += 1; value = []
         while self.peek() is not None:
             c = self.take_char()
             if c != "'": value.append(c); continue
             if self.peek() != "'": return "".join(value)
             value.append(c); self.pos += 1
-        raise ValueError("unterminated string literal")
+        raise self.unrecognized(start)
 
     def quoted_ident(self, delimiter):
-        self.pos += 1; value = []
+        start = self.pos; self.pos += 1; value = []
         while self.peek() is not None:
             c = self.take_char()
             if c != delimiter: value.append(c); continue
             if delimiter == "]" or self.peek() != delimiter: return "".join(value)
             value.append(c); self.pos += 1
-        raise ValueError("unterminated quoted identifier")
+        raise self.unrecognized(start)
 
     @staticmethod
     def hex_number(raw: str) -> int:
         value = int(raw, 16)
-        if value >= 1 << 64: raise ValueError(f"hex literal too big: {raw}")
+        if value >= 1 << 64: raise SQLError(f"hex literal too big: {raw}")
         if value >= 1 << 63: return value - (1 << 64)
         return value
 
     def number(self):
         match = NUMBER_PATTERN.match(self.src, self.pos)
-        if not match: raise ValueError("malformed number")
+        if not match: raise SQLError("malformed number")
         raw = match.group()
-        self.pos += len(raw)
-        if self.is_ident_char(self.peek()): raise ValueError("unrecognized token: number followed by identifier character")
+        start = self.pos; self.pos += len(raw)
+        if self.is_ident_char(self.peek()):
+            while self.is_ident_char(self.peek()): self.pos += 1
+            raise self.unrecognized(start)
         if raw.lower().startswith("0x"): return self.hex_number(raw)
         if any(c in raw for c in ".eE"): return float(raw)
-        value = int(raw)
+        digits = raw.lstrip("0") or "0"
         # i64 range check
-        if value > (1 << 63) - 1: return float(raw)
-        return value
+        if len(digits) > 19 or int(digits) > (1 << 63) - 1: return float(raw)
+        return int(digits)
 
     def blob_literal(self):
-        self.pos += 2
+        start = self.pos; self.pos += 2
         raw = HEX_DIGITS_PATTERN.match(self.src, self.pos).group()
         self.pos += len(raw)
-        if self.peek() is None: raise ValueError("unterminated blob literal")
-        if self.take_char() != "'": raise ValueError("malformed blob literal")
-        if len(raw) % 2 != 0: raise ValueError("odd number of hex digits")
+        if self.peek() != "'" or len(raw) % 2 != 0:
+            while self.peek() not in (None, "'"): self.pos += 1
+            self.take_char()
+            raise self.unrecognized(start)
+        self.pos += 1
         return bytes.fromhex(raw)
 
     def question_param(self):
         self.pos += 1; start = self.pos
         while "0" <= (self.peek() or "") <= "9": self.pos += 1
         if start == self.pos: return ("anonymous", None)
-        number = int(self.src[start:self.pos])
-        if not 1 <= number <= MAX_PARAM_NUMBER: raise ValueError(f"parameter number out of range: ?{number}")
+        digits = self.src[start:self.pos].lstrip("0")
+        number = int(digits) if 0 < len(digits) <= len(str(MAX_PARAM_NUMBER)) else 0
+        if not 1 <= number <= MAX_PARAM_NUMBER: raise SQLError(f"variable number must be between ?1 and ?{MAX_PARAM_NUMBER}")
         return ("numbered", number)
 
     def bind_param(self, sigil):
         if sigil == "?": return self.question_param()
         start = self.pos; self.pos += 1
         while self.is_ident_char(self.peek()): self.pos += 1
-        if self.pos == start + 1: raise ValueError(f"bind parameter '{sigil}' has no name")
+        if self.pos == start + 1: raise self.unrecognized(start)
         return ("named", self.src[start:self.pos])
 
     def operator(self):
@@ -128,7 +137,8 @@ class Lexer:
             if text in OPERATORS:
                 self.pos += len(text)
                 return OPERATORS[text]
-        raise ValueError(f"unrecognized token: {self.peek()!r}")
+        start = self.pos; self.pos += 1
+        raise self.unrecognized(start)
 
     def next_kind(self, c):
         next_c = self.peek_at(1) or ""

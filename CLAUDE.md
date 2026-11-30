@@ -42,7 +42,7 @@ A SQLite tokenizer in Python (3.12+, no runtime dependencies), modeled on the `m
 | `PARAM` | `("anonymous", None)`, `("numbered", int)` or `("named", str)`, where the name keeps its sigil |
 | `IDENT`, operators, `EOF` | `None` |
 
-Lexing errors are raised as `ValueError`, and tests match on the message text.
+Lexing errors are raised as `SQLError` (a `ValueError` subclass) with SQLite's message wording, and tests match on the message text.
 
 Operators are matched longest first from the `OPERATORS` table (up to 3 characters), so a new operator needs a `TokenKind` member and a table entry.
 
