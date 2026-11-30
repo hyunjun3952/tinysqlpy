@@ -1,0 +1,26 @@
+[project]
+name = "tinysqlpy"
+version = "0.1.0"
+authors = [
+    { name = "hyunjun3952", email = "hyunjun3952@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = []
+
+[project.scripts]
+tinysqlpy = "tinysqlpy:main"
+
+[tool.ruff]
+line-length = 130
+force-exclude = true
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "UP", "B"]
+ignore = ["E701", "E702"]
+
+[tool.ruff.format]
+exclude = ["*.py", "*.pyi"]
+
+[build-system]
+requires = ["uv_build>=0.13.9,<0.14.0"]
+build-backend = "uv_build"

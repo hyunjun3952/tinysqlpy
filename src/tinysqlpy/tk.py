@@ -1,0 +1,54 @@
+# inspired by https:#raw.githubusercontent.com/cursor/minisqlite/refs/heads/main/crates/minisqlite-sql/src/token.rs
+from dataclasses import dataclass
+from enum import Enum, auto
+
+
+class QuoteKind(Enum):
+    DOUBLE = auto()
+    Bracket = auto()
+    Backtick = auto()
+
+class TokenKind(Enum):
+    INTEGER = auto()
+    REAL = auto()
+    STR = auto()
+    BLOB = auto()
+    IDENT = auto()
+    QUOTED_IDENT = auto()
+    KEYWORD = auto()
+    PARAM = auto()
+    PLUS = auto()
+    MINUS = auto()
+    STAR = auto()
+    SLASH = auto()
+    PERCENT = auto()
+    CONCAT = auto()
+    AMP = auto()
+    PIPE = auto()
+    TILDE = auto()
+    SHL = auto()
+    SHR = auto()
+    ARROW = auto()
+    ARROW2 = auto()
+    EQ = auto()
+    NE = auto()
+    LT = auto()
+    LTE = auto()
+    GT = auto()
+    GTE = auto()
+    LPAREN = auto()
+    RPAREN = auto()
+    COMMA = auto()
+    DOT = auto()
+    SEMICOLON = auto()
+    EOF = auto()
+
+@dataclass
+class Token:
+    kind: TokenKind
+    start: int
+    end: int
+    value: object = None
+
+    def text(self, src: str) -> str:
+        return src[self.start:self.end]
