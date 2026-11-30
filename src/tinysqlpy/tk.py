@@ -1,12 +1,12 @@
-# inspired by https:#raw.githubusercontent.com/cursor/minisqlite/refs/heads/main/crates/minisqlite-sql/src/token.rs
+# inspired by https://raw.githubusercontent.com/cursor/minisqlite/refs/heads/main/crates/minisqlite-sql/src/token.rs
 from dataclasses import dataclass
 from enum import Enum, auto
 
 
 class QuoteKind(Enum):
     DOUBLE = auto()
-    Bracket = auto()
-    Backtick = auto()
+    BRACKET = auto()
+    BACKTICK = auto()
 
 class TokenKind(Enum):
     INTEGER = auto()       # 42, 0x2A

@@ -136,8 +136,8 @@ class Lexer:
             case "'": return TokenKind.STR, self.string_literal()
             case "x" | "X" if next_c == "'": return TokenKind.BLOB, self.blob_literal()
             case '"': return TokenKind.QUOTED_IDENT, (self.quoted_ident('"'), QuoteKind.DOUBLE)
-            case "`": return TokenKind.QUOTED_IDENT, (self.quoted_ident("`"), QuoteKind.Backtick)
-            case "[": return TokenKind.QUOTED_IDENT, (self.quoted_ident("]"), QuoteKind.Bracket)
+            case "`": return TokenKind.QUOTED_IDENT, (self.quoted_ident("`"), QuoteKind.BACKTICK)
+            case "[": return TokenKind.QUOTED_IDENT, (self.quoted_ident("]"), QuoteKind.BRACKET)
             case "?" | ":" | "@" | "$": return TokenKind.PARAM, self.bind_param(c)
             case _ if c in "0123456789" or (c == "." and "0" <= next_c <= "9"):
                 value = self.number()
