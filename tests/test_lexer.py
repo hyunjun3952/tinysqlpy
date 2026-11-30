@@ -129,11 +129,12 @@ class StringTest(LexerTestCase):
 
 
 class QuotedIdentifierTest(LexerTestCase):
+    # SQLite may read an unresolved "..." name as a string, so the quote style must survive lexing.
     def test_quote_kinds(self):
         for sql, value in [
             ('"a b"', ("a b", QuoteKind.DOUBLE)), ('"a""b"', ('a"b', QuoteKind.DOUBLE)), ('""', ("", QuoteKind.DOUBLE)),
-            ("`select`", ("select", QuoteKind.Backtick)), ("`a``b`", ("a`b", QuoteKind.BACKTICK)),
-            ("[a b]", ("a b", QuoteKind.Bracket)), ("[a[b]", ("a[b", QuoteKind.BRACKET)),
+            ("`select`", ("select", QuoteKind.BACKTICK)), ("`a``b`", ("a`b", QuoteKind.BACKTICK)),
+            ("[a b]", ("a b", QuoteKind.BRACKET)), ("[a[b]", ("a[b", QuoteKind.BRACKET)),
         ]:
             self.assert_token(sql, T.QUOTED_IDENT, value)
 
