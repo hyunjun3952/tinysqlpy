@@ -4,10 +4,11 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Working rules
 
-- Claude writes the test code, and it must match the style of the existing codebase.
-- Do not add comments.
-- Do only the task that was asked. Do not do any other work.
-- Do not run any git operation without an explicit request or approval.
+- Write the tests yourself, in the existing code style.
+- Briefly comment the code and functions you write: explain their role with why, not what.
+- Confirm the requester understands the code.
+- Do only what was asked.
+- No git operations without explicit request or approval.
 
 ## Commands
 
