@@ -118,6 +118,9 @@ class PredicateTest(EvaluatorTestCase):
             ("1 BETWEEN NULL AND 0", 0), ("1 BETWEEN NULL AND 2", None),
         ])
 
+    def test_chained_between_finishes(self):
+        self.assert_values([("1" + " BETWEEN 0 AND 1" * 60, 1)])
+
     def test_in(self):
         self.assert_values([
             ("1 IN (2, 1)", 1), ("1 IN (2, 3)", 0), ("1 NOT IN (2, 3)", 1), ("1 IN (NULL, 1)", 1), ("1 IN (NULL, 2)", None),

@@ -196,20 +196,28 @@ def comparison_collation(left: Expr, right: Expr) -> str:
     )
 
 
-def converted(node: Expr, affinity: Affinity, collation: str, row: Record) -> Value:
-    return collate(apply_affinity(walk(node, row), affinity), collation)
+def convert(value: Value, affinity: Affinity, collation: str) -> Value:
+    return collate(apply_affinity(value, affinity), collation)
 
 
-def compare(op: K | T, left: Expr, right: Expr, row: Record) -> Value:
+def compare(op: K | T, left: Expr, right: Expr, a: Value, b: Value) -> Value:
     affinity, collation = comparison_affinity(left, right), comparison_collation(left, right)
-    return binary(op, converted(left, affinity, collation, row), converted(right, affinity, collation, row))
+    return binary(op, convert(a, affinity, collation), convert(b, affinity, collation))
+
+
+def between(node: Between, row: Record) -> int | None:
+    value = walk(node.operand, row)
+    return logic(
+        K.AND, compare(T.GTE, node.operand, node.low, value, walk(node.low, row)),
+        compare(T.LTE, node.operand, node.high, value, walk(node.high, row)),
+    )
 
 
 def contains(node: In, row: Record) -> int | None:
     affinity = comparison_affinity(node.operand, Literal(None))
     collation = comparison_collation(node.operand, Literal(None))
-    value = converted(node.operand, affinity, collation, row)
-    results = [binary(T.EQ, value, converted(item, affinity, collation, row)) for item in node.items]
+    value = convert(walk(node.operand, row), affinity, collation)
+    results = [binary(T.EQ, value, convert(walk(item, row), affinity, collation)) for item in node.items]
     if 1 in results: return 1
     return None if None in results else 0
 
@@ -234,10 +242,10 @@ def walk(node: Expr, row: Record) -> Value:
         case BoundColumn(index): return row[index]
         case Collate(operand): return walk(operand, row)
         case Unary(op, operand): return unary(op, walk(operand, row))
-        case Binary(op, left, right) if op is K.IS or op in COMPARISONS: return compare(op, left, right, row)
+        case Binary(op, left, right) if op is K.IS or op in COMPARISONS:
+            return compare(op, left, right, walk(left, row), walk(right, row))
         case Binary(op, left, right): return binary(op, walk(left, row), walk(right, row))
-        case Between(operand, low, high):
-            return logic(K.AND, compare(T.GTE, operand, low, row), compare(T.LTE, operand, high, row))
+        case Between(): return between(node, row)
         case In(): return contains(node, row)
         case Like(): return pattern_match(node, row)
     raise SQLError(f"unsupported expression: {type(node).__name__}")
