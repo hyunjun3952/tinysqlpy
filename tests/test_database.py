@@ -10,8 +10,10 @@ import unittest
 from typing import override
 from unittest.mock import patch
 
+from tinysqlpy.binder import children
 from tinysqlpy.database import Database
 from tinysqlpy.lexer import SQLError
+from tinysqlpy.nodes import Literal, Row
 from tinysqlpy.pager import JOURNAL_MAGIC
 
 SETUP = ["CREATE TABLE t(a, b DEFAULT 10)", "INSERT INTO t VALUES (1, 'x'), (2, NULL)", "INSERT INTO t(a) VALUES (3)"]
@@ -794,6 +796,10 @@ class CreateTableTest(DatabaseTestCase):
 
     def test_too_deep(self):
         self.assert_error("SELECT " + "1+" * 100_000 + "1", "expression tree is too large")
+
+    def test_unknown_nodes_have_no_silent_children(self):
+        self.assertEqual(children(Literal(1)), ())
+        with self.assertRaisesRegex(SQLError, "unsupported expression: Row"): children(Row(()))
 
     def test_depth_limit(self):
         chain, collations = "+1" * 250, " COLLATE nocase" * 250

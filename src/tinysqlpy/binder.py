@@ -37,7 +37,8 @@ def children(node: Expr) -> tuple[Expr, ...]:
         case Between(operand, low, high): return (operand, low, high)
         case In(operand, items): return (operand, *items)
         case Like(_, operand, pattern, escape): return (operand, pattern) if escape is None else (operand, pattern, escape)
-        case _: return ()
+        case Literal() | Param() | Column() | BoundColumn(): return ()
+        case _: raise unsupported(node)
 
 
 def is_constant(node: Expr) -> bool:
