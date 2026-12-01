@@ -201,8 +201,9 @@ class Pager:
         if not self.dirty: return
         self.stamp()
         if self.file is not None: self.save(self.file)
-        self.cache.update(self.dirty); self.dirty.clear()
+        self.cache.update(self.dirty)
         self.committed = self.size
+        self.dirty.clear()
 
     def original(self, file: IO[bytes], number: int) -> tuple[int, bytes]:
         file.seek((number - 1) * self.page_size)
