@@ -2,7 +2,7 @@ from collections.abc import Callable, Iterable
 from graphlib import CycleError, TopologicalSorter
 from typing import Any
 
-from .binder import bind, column_indexes, is_constant, is_qualified, require_runnable
+from .binder import bind, column_indexes, is_constant, is_qualified, require_runnable, require_shallow
 from .btree import BTree
 from .evaluator import (
     MAX_INT,
@@ -56,6 +56,7 @@ def check_column(column: ColumnDef) -> None:
         if column.default is not None: raise SQLError("cannot use DEFAULT on a generated column")
         if column.primary_key: raise SQLError("generated columns cannot be part of the PRIMARY KEY")
     if column.default is None: return
+    require_shallow(column.default)
     if not is_constant(column.default): raise SQLError(f"default value of column [{column.name}] is not constant")
     evaluate(bind(column.default, None))
 
@@ -179,6 +180,7 @@ def ordinal(number: int) -> str:
 
 
 def bind_order(node: Expr, term: int, table: Table | None, results: list[Expr], aliases: dict[str, Expr]) -> Expr:
+    require_shallow(node)
     match node:
         case Collate(operand, name): return Collate(bind_order(operand, term, table, results, aliases), find_collation(name))
         case Column((name,)) if alias := aliases.get(fold(name)): return alias
