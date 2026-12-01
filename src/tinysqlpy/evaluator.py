@@ -151,18 +151,15 @@ def column_affinity(type_name: str | None) -> Affinity:
     return Affinity.NUMERIC
 
 
-def to_numeric(text: str) -> int | float | str:
-    if not (match := NUMBER_PREFIX.match(text)) or text[match.end():].strip(" \t\n\v\f\r"): return text
-    return to_number(text)
-
-
 def apply_affinity(value: Value, affinity: Affinity) -> Value:
     if value is None or isinstance(value, bytes) or affinity is Affinity.BLOB: return value
     if affinity is Affinity.TEXT: return as_text(value)
-    if isinstance(number := to_numeric(value) if isinstance(value, str) else value, str): return number
-    if affinity is Affinity.REAL: return float(number)
-    if isinstance(number, float) and MIN_INT < number < MAX_INT and number.is_integer(): return int(number)
-    return number
+    if isinstance(value, str):
+        if not (match := NUMBER_PREFIX.match(value)) or value[match.end():].strip(" \t\n\v\f\r"): return value
+        value = to_number(value)
+    if affinity is Affinity.REAL: return float(value)
+    if isinstance(value, float) and MIN_INT < value < MAX_INT and value.is_integer(): return int(value)
+    return value
 
 
 def skip_collate(node: Expr) -> Expr: return skip_collate(node.operand) if isinstance(node, Collate) else node
