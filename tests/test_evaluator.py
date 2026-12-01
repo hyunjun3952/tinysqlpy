@@ -101,7 +101,7 @@ class NullTest(EvaluatorTestCase):
 
 class ConcatTest(EvaluatorTestCase):
     def test_concat(self):
-        self.assert_values([("'a' || 'b'", "ab"), ("1 || 2", "12"), ("x'6162' || 'c'", "abc")])
+        self.assert_values([("'a' || 'b'", "ab"), ("1 || 2", "12"), ("x'6162' || 'c'", "abc"), ("x'c3' || x'a9'", "é")])
 
     def test_real_to_text(self):
         self.assert_values([
