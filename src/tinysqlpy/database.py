@@ -7,9 +7,6 @@ from .binder import bind, column_positions, is_constant, is_qualified, require_r
 from .btree import BTree
 from .errors import SQLError, malformed
 from .evaluator import (
-    MAX_INT,
-    Record,
-    Value,
     apply_affinity,
     collate,
     comparison_collation,
@@ -44,6 +41,7 @@ from .parser import parse_stmt
 from .record import decode_record, encode_record
 from .table import ROWID, ROWID_NAMES, Table
 from .tokens import TokenKind as T
+from .values import MAX_INT, Record, Value
 
 type Rows = list[Record]
 

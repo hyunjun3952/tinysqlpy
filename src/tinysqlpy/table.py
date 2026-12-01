@@ -2,9 +2,10 @@ from collections.abc import Iterable, Iterator
 
 from .btree import BTree
 from .errors import malformed
-from .evaluator import Record, apply_affinity, column_affinity, evaluate, find_collation, fold
+from .evaluator import apply_affinity, column_affinity, evaluate, find_collation, fold
 from .nodes import Affinity, BoundColumn, ColumnDef, Expr
 from .record import decode_record, encode_record
+from .values import Record
 
 ROWID_NAMES = {"rowid", "_rowid_", "oid"}
 ROWID = -1

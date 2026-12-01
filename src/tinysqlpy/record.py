@@ -2,8 +2,8 @@ import math
 import struct
 
 from .errors import malformed
-from .evaluator import Record, Value
 from .text import decode_text, encode_text
+from .values import Record, Value
 
 FIXED_SIZES = (0, 1, 2, 3, 4, 6, 8, 8, 0, 0)
 

@@ -1,8 +1,8 @@
 import unittest
 
 from tinysqlpy.errors import SQLError
-from tinysqlpy.evaluator import MAX_INT, MIN_INT
 from tinysqlpy.record import decode_record, encode_record, encode_varint, read_varint, signed
+from tinysqlpy.values import MAX_INT, MIN_INT
 
 
 class VarintTest(unittest.TestCase):
