@@ -48,7 +48,7 @@ A SQLite tokenizer, expression parser and expression evaluator in Python (3.12+,
 | `PARAM` | `("anonymous", None)`, `("numbered", int)` or `("named", str)`, where the name keeps its sigil |
 | `IDENT`, operators, `EOF` | `None` |
 
-Lexing and parsing errors are raised as `SQLError` (a `ValueError` subclass) with SQLite's message wording, and tests match on the message text.
+Lexing and parsing errors are raised as `SQLError` (a `ValueError` subclass in `errors.py`) with SQLite's message wording, and tests match on the message text.
 
 Operators are matched longest first from the `OPERATORS` table (up to 3 characters), so a new operator needs a `TokenKind` member and a table entry.
 

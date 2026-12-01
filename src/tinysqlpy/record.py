@@ -1,14 +1,11 @@
 import math
 import struct
 
+from .errors import malformed
 from .evaluator import Record, Value
-from .lexer import SQLError
 from .text import decode_text, encode_text
 
 FIXED_SIZES = (0, 1, 2, 3, 4, 6, 8, 8, 0, 0)
-
-
-def malformed() -> SQLError: return SQLError("database disk image is malformed")
 
 
 def encode_varint(number: int) -> bytes:

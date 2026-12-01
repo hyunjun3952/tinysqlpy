@@ -1,9 +1,10 @@
 from collections.abc import Callable
 from typing import cast
 
+from .errors import SQLError
 from .keywords import JOIN_KEYWORDS, RESERVED_KEYWORDS
 from .keywords import Keyword as K
-from .lexer import MAX_PARAM_NUMBER, Lexer, SQLError
+from .lexer import MAX_PARAM_NUMBER, Lexer
 from .nodes import (
     Between,
     Binary,

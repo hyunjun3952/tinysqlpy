@@ -1,8 +1,8 @@
 import re
 import unittest
 
+from tinysqlpy.errors import SQLError
 from tinysqlpy.keywords import Keyword as K
-from tinysqlpy.lexer import SQLError
 from tinysqlpy.nodes import (
     Binary,
     Check,

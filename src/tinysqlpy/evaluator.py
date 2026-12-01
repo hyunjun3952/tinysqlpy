@@ -5,8 +5,8 @@ from collections.abc import Callable
 from decimal import Decimal
 from typing import Any
 
+from .errors import SQLError
 from .keywords import Keyword as K
-from .lexer import SQLError
 from .nodes import Affinity, Between, Binary, BoundColumn, Collate, Expr, In, Like, Literal, Unary, explicit_name
 from .patterns import glob_pattern, like_pattern
 from .text import decode_text, encode_text

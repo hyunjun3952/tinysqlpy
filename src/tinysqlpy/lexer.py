@@ -1,6 +1,7 @@
 import re
 from typing import cast
 
+from .errors import SQLError
 from .keywords import Keyword, lookup
 from .tokens import ParamValue, QuoteKind, Token, TokenKind
 
@@ -17,8 +18,6 @@ OPERATORS = {
 }
 MAX_PARAM_NUMBER = 32766
 
-
-class SQLError(ValueError): pass
 
 class Lexer:
     def __init__(self, text: str) -> None:

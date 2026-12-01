@@ -5,8 +5,7 @@ from collections.abc import Iterator
 from contextlib import suppress
 from typing import IO
 
-from .lexer import SQLError
-from .record import malformed
+from .errors import SQLError, malformed
 
 MAGIC = b"SQLite format 3\x00"
 JOURNAL_MAGIC = bytes.fromhex("d9d505f920a163d7")
