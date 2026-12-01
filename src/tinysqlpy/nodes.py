@@ -1,10 +1,19 @@
 from dataclasses import dataclass
+from enum import Enum, auto
 
 from .keywords import Keyword as K
 from .tokens import QuoteKind
 from .tokens import TokenKind as T
 
-type Expr = Literal | Param | Column | Unary | Binary | Collate | Between | In | Like | Row
+
+class Affinity(Enum):
+    TEXT = auto()
+    NUMERIC = auto()
+    INTEGER = auto()
+    REAL = auto()
+    BLOB = auto()
+
+type Expr = Literal | Param | Column | BoundColumn | Unary | Binary | Collate | Between | In | Like | Row
 
 @dataclass
 class Literal:
@@ -19,6 +28,11 @@ class Param:
 class Column:
     parts: tuple[str, ...]
     quote: QuoteKind | None = None
+
+@dataclass
+class BoundColumn:
+    index: int
+    affinity: Affinity
 
 @dataclass
 class Unary:
@@ -85,3 +99,25 @@ class CreateTable:
     name: str
     columns: tuple[ColumnDef, ...]
     if_not_exists: bool = False
+
+@dataclass
+class Insert:
+    table: str
+    columns: tuple[str, ...]
+    rows: tuple[tuple[Expr, ...], ...]
+
+@dataclass
+class Star: pass
+
+@dataclass
+class ResultColumn:
+    expr: Expr
+    alias: str | None = None
+
+@dataclass
+class Select:
+    columns: tuple[ResultColumn | Star, ...]
+    table: str | None = None
+    where: Expr | None = None
+
+type Stmt = CreateTable | Insert | Select

@@ -1,0 +1,177 @@
+import re
+import sqlite3
+import unittest
+
+from tinysqlpy.database import Database
+from tinysqlpy.lexer import SQLError
+
+SETUP = ["CREATE TABLE t(a, b DEFAULT 10)", "INSERT INTO t VALUES (1, 'x'), (2, NULL)", "INSERT INTO t(a) VALUES (3)"]
+
+
+def typed(rows):
+    """1, 1.0 and '1' are different SQL values, so types are compared too."""
+    return [[(type(value), value) for value in row] for row in rows]
+
+
+class DatabaseTestCase(unittest.TestCase):
+    setup = SETUP
+
+    def database(self, statements=None):
+        database = Database()
+        for sql in self.setup if statements is None else statements: database.execute(sql)
+        return database
+
+    def assert_rows(self, cases):
+        database = self.database()
+        for sql, expected in cases:
+            with self.subTest(sql=sql):
+                self.assertEqual(database.execute(sql), expected)
+
+    def assert_error(self, sql, message):
+        with self.subTest(sql=sql), self.assertRaisesRegex(SQLError, re.escape(message)):
+            self.database().execute(sql)
+
+    def assert_like_sqlite(self, sql):
+        """The same rows, or the same error message, as SQLite after the same setup."""
+        database, reference = self.database(), sqlite3.connect(":memory:")
+        self.addCleanup(reference.close)
+        for statement in self.setup: reference.execute(statement)
+        with self.subTest(sql=sql):
+            try: expected = reference.execute(sql).fetchall()
+            except sqlite3.Error as error:
+                with self.assertRaisesRegex(SQLError, f"^{re.escape(str(error))}$"): database.execute(sql)
+                return
+            self.assertEqual(typed(database.execute(sql) or []), typed(expected))
+            everything = "SELECT rowid, * FROM t"
+            self.assertEqual(typed(database.execute(everything)), typed(reference.execute(everything).fetchall()))
+
+
+class SelectTest(DatabaseTestCase):
+    def test_rows(self):
+        self.assert_rows([
+            ("SELECT * FROM t", [(1, "x"), (2, None), (3, 10)]), ("SELECT a + 1 FROM t WHERE a > 1", [(3,), (4,)]),
+            ("SELECT a FROM t WHERE b", [(3,)]), ("SELECT a FROM t WHERE b IS NULL", [(2,)]),
+            ("SELECT * FROM t WHERE 0", []), ("SELECT 1 + 2", [(3,)]), ("SELECT 1 WHERE NULL", []),
+        ])
+
+    def test_names(self):
+        for sql in [
+            "SELECT A, T.b, main.t.a, rowid, _ROWID_, oid FROM T", 'SELECT "a", [b], `a` FROM t',
+            'SELECT "zz", true, FALSE FROM t', "SELECT a + 1 AS n FROM t WHERE n > 2",
+            'SELECT a AS n FROM t WHERE "n" = 2', "SELECT b AS a FROM t WHERE a = 2",
+            "SELECT *, a, * FROM t", "SELECT a FROM t WHERE a IS TRUE", "SELECT a FROM t WHERE b IS NOT FALSE",
+        ]:
+            self.assert_like_sqlite(sql)
+
+    def test_errors(self):
+        for sql in [
+            "SELECT * FROM nope", "SELECT x FROM nope", "SELECT x FROM t", "SELECT t.x FROM t", "SELECT u.a FROM t",
+            "SELECT [zz] FROM t", "SELECT * FROM t WHERE x", "SELECT *", "SELECT a", 'SELECT t."zz" FROM t', "SELECT x, *",
+        ]:
+            self.assert_like_sqlite(sql)
+
+    def test_columns_are_checked_on_an_empty_table(self):
+        with self.assertRaisesRegex(SQLError, "no such column: x"):
+            self.database(["CREATE TABLE t(a)"]).execute("SELECT x FROM t")
+
+
+class InsertTest(DatabaseTestCase):
+    def test_insert(self):
+        for sql in [
+            "INSERT INTO T(B, A) VALUES (1, 2), (3, 4)", "INSERT INTO t(a, a) VALUES (7, 8)", "INSERT INTO t(b) VALUES (1)",
+            'INSERT INTO t VALUES ("text", true)', "INSERT INTO t VALUES (1 + 1, 'a' || 'b')",
+        ]:
+            self.assert_like_sqlite(sql)
+
+    def test_errors(self):
+        for sql in [
+            "INSERT INTO nope VALUES (1)", "INSERT INTO t(x) VALUES (1, 2)", "INSERT INTO T VALUES (1)",
+            "INSERT INTO t(a) VALUES (1, 2)", "INSERT INTO t VALUES (a, 1)", "INSERT INTO t VALUES (1, 2), (3, x)",
+            "INSERT INTO t VALUES (x)", "INSERT INTO t(a) VALUES (x, 1)", "INSERT INTO t(zz) VALUES (x)",
+        ]:
+            self.assert_like_sqlite(sql)
+
+    def test_not_null_keeps_no_row(self):
+        database = self.database(["CREATE TABLE T(A NOT NULL, b NOT NULL DEFAULT (1 / 0))"])
+        for sql, column in [("INSERT INTO t VALUES (1, 2), (NULL, 3)", "A"), ("INSERT INTO t(a) VALUES (1)", "b")]:
+            with self.subTest(sql=sql), self.assertRaisesRegex(SQLError, f"NOT NULL constraint failed: T.{column}"):
+                database.execute(sql)
+        self.assertEqual(database.execute("SELECT * FROM t"), [])
+
+    def test_unsupported(self):
+        self.assert_error("INSERT INTO t(rowid) VALUES (9)", "unsupported insert into rowid")
+        self.assert_error("INSERT INTO t VALUES (?, 1)", "unsupported expression: Param")
+
+
+class AffinityTest(DatabaseTestCase):
+    setup = [
+        "CREATE TABLE t(i INTEGER, s TEXT, r REAL, n NUMERIC, b)",
+        "INSERT INTO t VALUES (1, 1, 1, 1, 1), ('2', 2.5, '2', '2.0', '2')",
+    ]
+
+    def test_stored_values(self):
+        for value in [
+            "NULL", "3", "3.0", "3.5", "' 3 '", "'3.0'", "'1e3'", "'3abc'", "''", "'0x10'", "x'31'", "-0.0", "1e999",
+            "'9223372036854775807'", "'9223372036854775808'",
+        ]:
+            self.assert_like_sqlite(f"INSERT INTO t VALUES ({', '.join([value] * 5)})")
+
+    def test_comparisons(self):
+        for condition in [
+            "i = '1'", "'2' = i", "s = 1", "r = '1'", "n = '2'", "b = '1'", "b = 1", "rowid = '1'", "i = s", "s = b", "i IS '1'",
+            "i < '2'", "+i = '1'", "i + 0 = '1'", "'1' = 1",
+        ]:
+            self.assert_like_sqlite(f"SELECT rowid FROM t WHERE {condition}")
+        self.assert_like_sqlite("SELECT i AS x FROM t WHERE x = '1'")
+
+    def test_type_names(self):
+        for type_name in [
+            "BIGINT", "VARCHAR(10)", "CLOB", "BLOB", "DOUBLE PRECISION", "FLOATING POINT", "DECIMAL(10, 5)", "DATE",
+        ]:
+            database = self.database([f"CREATE TABLE u(a {type_name})", "INSERT INTO u VALUES ('7'), (7)"])
+            reference = sqlite3.connect(":memory:")
+            self.addCleanup(reference.close)
+            reference.execute(f"CREATE TABLE u(a {type_name})"); reference.execute("INSERT INTO u VALUES ('7'), (7)")
+            with self.subTest(type_name=type_name):
+                select = "SELECT a FROM u"
+                self.assertEqual(typed(database.execute(select)), typed(reference.execute(select).fetchall()))
+
+
+class CreateTableTest(DatabaseTestCase):
+    def test_create(self):
+        for sql in [
+            "CREATE TABLE u(a)", "CREATE TABLE IF NOT EXISTS t(x, x)", "CREATE TABLE u(a REFERENCES t)",
+            "CREATE TABLE T(x)", "CREATE TABLE u(a, A)", "CREATE TABLE u(a DEFAULT (b), b)", "CREATE TABLE u(a DEFAULT (?))",
+            'CREATE TABLE u(a DEFAULT ("zz"))', "CREATE TABLE u(a DEFAULT (-(x)))", "CREATE TABLE u(a DEFAULT (1 IS TRUE))",
+        ]:
+            self.assert_like_sqlite(sql)
+
+    def test_default(self):
+        database = self.database(["CREATE TABLE u(a, b DEFAULT abc, c DEFAULT (true), d DEFAULT -1)"])
+        database.execute("INSERT INTO u(a) VALUES (0)")
+        self.assertEqual(database.execute("SELECT * FROM u"), [(0, "abc", 1, -1)])
+
+    def test_unsupported_constraints(self):
+        for constraint, label in [
+            ("PRIMARY KEY", "PRIMARY KEY"), ("UNIQUE", "UNIQUE"), ("CHECK (1)", "CHECK"), ("COLLATE nocase", "COLLATE"),
+            ("AS (1)", "generated column"),
+        ]:
+            self.assert_error(f"CREATE TABLE u(a {constraint})", f"unsupported constraint: {label}")
+
+    def test_unsupported_default(self):
+        for default, message in [
+            ("CURRENT_DATE", "unsupported expression: CURRENT_DATE"),
+            ("CURRENT_TIMESTAMP", "unsupported expression: CURRENT_TIMESTAMP"),
+            ("(1 -> 2)", "unsupported operator: ARROW"), ("(1 BETWEEN 0 AND 2)", "unsupported expression: Between"),
+        ]:
+            database = self.database([])
+            with self.subTest(default=default):
+                with self.assertRaisesRegex(SQLError, message): database.execute(f"CREATE TABLE u(a, b DEFAULT {default})")
+                self.assertEqual(database.tables, {})
+
+    def test_too_deep(self):
+        self.assert_error("SELECT " + "1+" * 100_000 + "1", "expression tree is too large")
+
+
+if __name__ == "__main__":
+    unittest.main()

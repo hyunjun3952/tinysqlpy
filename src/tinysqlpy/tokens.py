@@ -1,6 +1,9 @@
 # inspired by https://raw.githubusercontent.com/cursor/minisqlite/refs/heads/main/crates/minisqlite-sql/src/token.rs
 from dataclasses import dataclass
 from enum import Enum, auto
+from typing import Any
+
+type ParamValue = tuple[str, Any]
 
 
 class QuoteKind(Enum):
@@ -48,7 +51,7 @@ class Token:
     kind: TokenKind
     start: int
     end: int
-    value: object = None
+    value: Any = None
 
     def text(self, src: str) -> str:
         return src[self.start:self.end]

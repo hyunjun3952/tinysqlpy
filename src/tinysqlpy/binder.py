@@ -1,0 +1,50 @@
+from .keywords import Keyword as K
+from .lexer import SQLError
+from .nodes import Affinity, Binary, BoundColumn, Column, Expr, Literal, Param, Unary
+from .table import ROWID_NAMES, Table, fold
+from .tokens import QuoteKind
+
+
+def unsupported(node: Expr) -> SQLError: return SQLError(f"unsupported expression: {type(node).__name__}")
+
+
+def truth_name(node: Expr, table: Table | None) -> str | None:
+    if not isinstance(node, Column) or node.quote is not None or len(node.parts) != 1: return None
+    if (name := fold(node.parts[0])) not in ("true", "false"): return None
+    if table is not None and table.position(name) is not None: return None
+    return name
+
+
+def resolve(column: Column, table: Table | None, aliases: dict[str, Expr]) -> Expr:
+    *qualifier, name = [fold(part) for part in column.parts]
+    if table is not None and qualifier in([], [fold(table.name)], ["main", fold(table.name)]):
+        if (position := table.position(name)) is not None: return table.bound(position)
+        if name in ROWID_NAMES: return BoundColumn(0, Affinity.INTEGER)
+    if not qualifier:
+        if alias := aliases.get(name): return alias
+        if column.quote is QuoteKind.DOUBLE: return Literal(column.parts[0])
+        if word := truth_name(column, table): return Literal(int(word == "true"))
+    raise SQLError(f"no such column: {'.'.join(column.parts)}")
+
+
+def is_constant(node: Expr) -> bool:
+    match node:
+        case Literal(): return True
+        case Param(): return False
+        case Column(): return truth_name(node, None) is not None
+        case Unary(_, operand): return is_constant(operand)
+        case Binary(_, left, right): return is_constant(left) and is_constant(right)
+    raise unsupported(node)
+
+
+def bind(node: Expr, table: Table | None, aliases: dict[str, Expr] | None = None) -> Expr:
+    aliases = aliases or {}
+    match node:
+        case Literal(): return node
+        case Column(): return resolve(node, table, aliases)
+        case Unary(op, operand): return Unary(op, bind(operand, table, aliases))
+        case Binary(K.IS, left, right) if (word := truth_name(right, table)) and word not in aliases:
+            tested = Unary(K.NOT, Unary(K.NOT, bind(left, table, aliases)))
+            return Binary(K.IS, tested, Literal(int(word == "true")))
+        case Binary(op, left, right): return Binary(op, bind(left, table, aliases), bind(right, table, aliases))
+    raise unsupported(node)

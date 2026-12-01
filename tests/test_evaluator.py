@@ -1,6 +1,6 @@
 import unittest
 
-from tinysqlpy.evaluator import evaluate
+from tinysqlpy.evaluator import evaluate, sort_key
 from tinysqlpy.lexer import SQLError
 from tinysqlpy.parser import parse_expr
 
@@ -73,6 +73,12 @@ class ComparisonTest(EvaluatorTestCase):
             ("NULL IS NULL", 1), ("1 IS NULL", 0), ("1 IS NOT NULL", 1), ("NULL ISNULL", 1), ("1 IS 1.0", 1),
             ("1 IS '1'", 0), ("1 IS DISTINCT FROM NULL", 1),
         ])
+
+
+class SortKeyTest(unittest.TestCase):
+    def test_null_sorts_first(self):
+        values = [b"", "a", 2, None, 1.5, None]
+        self.assertEqual(sorted(values, key=sort_key), [None, None, 1.5, 2, "a", b""])
 
 
 class LogicTest(EvaluatorTestCase):

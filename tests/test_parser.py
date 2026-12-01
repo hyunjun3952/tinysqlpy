@@ -3,7 +3,21 @@ import unittest
 
 from tinysqlpy.keywords import Keyword as K
 from tinysqlpy.lexer import SQLError
-from tinysqlpy.nodes import Binary, ColumnDef, CreateTable, ForeignKey, Literal, Row, Unary
+from tinysqlpy.nodes import (
+    Binary,
+    Column,
+    ColumnDef,
+    CreateTable,
+    ForeignKey,
+    Insert,
+    Literal,
+    Param,
+    ResultColumn,
+    Row,
+    Select,
+    Star,
+    Unary,
+)
 from tinysqlpy.parser import parse_expr, parse_stmt
 from tinysqlpy.tokens import TokenKind as T
 
@@ -110,6 +124,74 @@ class RowTest(unittest.TestCase):
         self.assertEqual(parse_expr("(1)"), Literal(1))
 
 
+class InsertTest(ParserTestCase):
+    def test_values(self):
+        one, two = Literal(1), Literal(2)
+        for sql, expected in [
+            ("INSERT INTO t VALUES (1)", Insert("t", (), ((one,),))),
+            ("insert into t values (1, 2), (2, 1);", Insert("t", (), ((one, two), (two, one)))),
+            ("INSERT INTO t(a, b) VALUES (1, 2)", Insert("t", ("a", "b"), ((one, two),))),
+            ('INSERT INTO "a b"([c d], left) VALUES (1, 2)', Insert("a b", ("c d", "left"), ((one, two),))),
+            ("INSERT INTO t VALUES (1 + 2, NULL)", Insert("t", (), ((Binary(T.PLUS, one, two), Literal(None)),))),
+            ("INSERT INTO t VALUES (?), (?)", Insert("t", (), ((Param(1),), (Param(2),)))),
+        ]:
+            with self.subTest(sql=sql):
+                self.assertEqual(parse_stmt(sql), expected)
+
+    def test_syntax_errors(self):
+        for sql, near in [
+            ("INSERT t VALUES (1)", "t"), ("INSERT INTO select VALUES (1)", "select"), ("INSERT INTO t() VALUES (1)", ")"),
+            ("INSERT INTO t(a,) VALUES (1)", ")"), ("INSERT INTO t VALUES ()", ")"), ("INSERT INTO t VALUES (1,)", ")"),
+            ("INSERT INTO t VALUES 1", "1"), ("INSERT INTO t VALUES (1),", None), ("INSERT INTO t VALUES (1) x", "x"),
+            ("INSERT INTO t VALUES (1), (1, 2) x", "x"),
+        ]:
+            self.assert_error(sql, f'near "{near}": syntax error' if near else "incomplete input")
+
+    def test_incomplete(self):
+        for sql in [
+            "INSERT", "INSERT INTO", "INSERT INTO t", "INSERT INTO t(a", "INSERT INTO t VALUES", "INSERT INTO t VALUES (1",
+        ]:
+            self.assert_error(sql, "incomplete input")
+
+    def test_different_number_of_terms(self):
+        self.assert_error("INSERT INTO t VALUES (1), (1, 2)", "all VALUES must have the same number of terms")
+
+
+class SelectTest(ParserTestCase):
+    def test_select(self):
+        a, one = Column(("a",)), Literal(1)
+        all_from_t = Select((Star(),), "t")
+        for sql, expected in [
+            ("SELECT * FROM t", all_from_t), ("select * from t;", all_from_t),
+            ("SELECT 1", Select((ResultColumn(one),))), ("SELECT 1 WHERE 1", Select((ResultColumn(one),), where=one)),
+            ("SELECT a, 1, * FROM t", Select((ResultColumn(a), ResultColumn(one), Star()), "t")),
+            ("SELECT a * 1 FROM t", Select((ResultColumn(Binary(T.STAR, a, one)),), "t")),
+            ('SELECT t.a FROM "t"', Select((ResultColumn(Column(("t", "a"))),), "t")),
+            ("SELECT * FROM t WHERE a > 1", Select((Star(),), "t", Binary(T.GT, a, one))),
+        ]:
+            with self.subTest(sql=sql):
+                self.assertEqual(parse_stmt(sql), expected)
+
+    def test_alias(self):
+        for text, alias in [
+            ("AS b", "b"), ("b", "b"), ('"b c"', "b c"), ("AS 'b'", "b"), ("'b'", "b"), ("key", "key"), ("AS left", "left"),
+        ]:
+            with self.subTest(text=text):
+                self.assertEqual(parse_stmt(f"SELECT a {text} FROM t"), Select((ResultColumn(Column(("a",)), alias),), "t"))
+
+    def test_syntax_errors(self):
+        for sql, near in [
+            ("SELECT FROM t", "FROM"), ("SELECT a, FROM t", "FROM"), ("SELECT * a FROM t", "a"), ("SELECT * AS a", "AS"),
+            ("SELECT a AS FROM t", "FROM"), ("SELECT a left FROM t", "left"), ("SELECT a b c FROM t", "c"),
+            ("SELECT * FROM select", "select"), ("SELECT * FROM t WHERE ;", ";"), ("SELECT * WHERE 1 FROM t", "FROM"),
+        ]:
+            self.assert_error(sql, f'near "{near}": syntax error')
+
+    def test_incomplete(self):
+        for sql in ["SELECT", "SELECT a,", "SELECT a AS", "SELECT * FROM", "SELECT * FROM t WHERE"]:
+            self.assert_error(sql, "incomplete input")
+
+
 class ErrorTest(ParserTestCase):
     def test_constraint_errors(self):
         for body, near in [
@@ -123,7 +205,7 @@ class ErrorTest(ParserTestCase):
 
     def test_syntax_errors(self):
         for sql, near in [
-            ("SELECT 1", "SELECT"), ("CREATE INDEX i", "INDEX"), ("CREATE TABLE select(a)", "select"),
+            ("DELETE FROM t", "DELETE"), ("CREATE INDEX i", "INDEX"), ("CREATE TABLE select(a)", "select"),
             ("CREATE TABLE t()", ")"), ("CREATE TABLE t(a,)", ")"), ("CREATE TABLE t(a NOT 1)", "1"),
             ("CREATE TABLE t(a PRIMARY)", ")"), ("CREATE TABLE t(a INT(x))", "x"), ("CREATE TABLE t(a (1))", "("),
             ("CREATE TABLE t(a DEFAULT ?)", "?"), ("CREATE TABLE t(a DEFAULT -x)", "x"),

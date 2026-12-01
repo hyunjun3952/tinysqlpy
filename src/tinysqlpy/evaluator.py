@@ -1,24 +1,30 @@
 import math
 import operator
 import re
+from collections.abc import Callable
 from decimal import Decimal
+from typing import Any
 
 from .keywords import Keyword as K
 from .lexer import SQLError
-from .nodes import Binary, Expr, Literal, Unary
+from .nodes import Affinity, Binary, BoundColumn, Expr, Literal, Unary
 from .tokens import TokenKind as T
 
 type Value = int | float | str | bytes | None
+type Record = tuple[Value, ...]
 
 MIN_INT, MAX_INT = -(1 << 63), (1 << 63) - 1
 NUMBER_PREFIX = re.compile(r"[ \t\n\v\f\r]*([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)")
 INTEGER_PREFIX = re.compile(r"[ \t\n\v\f\r]*([+-]?[0-9]+)")
-COMPARISONS = {T.EQ: operator.eq, T.NE: operator.ne, T.LT: operator.lt, T.LTE: operator.le, T.GT: operator.gt, T.GTE: operator.ge}
+COMPARISONS: dict[K | T, Callable[[Any, Any], Any]] = {
+    T.EQ: operator.eq, T.NE: operator.ne, T.LT: operator.lt, T.LTE: operator.le, T.GT: operator.gt, T.GTE: operator.ge,
+}
 ARITHMETIC = {T.PLUS: operator.add, T.MINUS: operator.sub, T.STAR: operator.mul, T.SLASH: operator.truediv}
 BITWISE = {T.AMP, T.PIPE, T.SHL, T.SHR}
+NUMERIC_AFFINITIES = {Affinity.NUMERIC, Affinity.INTEGER, Affinity.REAL}
 
 
-def clamp(number: int | float): return max(MIN_INT, min(MAX_INT, number))
+def clamp(number: int | float) -> int | float: return max(MIN_INT, min(MAX_INT, number))
 
 def wrap(number: int) -> int: return (number - MIN_INT) % (1 << 64) + MIN_INT
 
@@ -56,10 +62,11 @@ def to_number(value: Value) -> int | float:
 def to_int(value: Value) -> int:
     if isinstance(value, int | float): return int(clamp(value))
     if not (match := INTEGER_PREFIX.match(as_text(value))): return 0
-    return clamp(parse_int(match[1]))
+    return int(clamp(parse_int(match[1])))
 
 
-def sort_key(value: Value) -> tuple:
+def sort_key(value: Value) -> tuple[int, Value]:
+    if value is None: return -1, value
     if isinstance(value, bytes): return 2, value
     if isinstance(value, str): return 1, value
     return 0, value
@@ -112,7 +119,7 @@ def binary(op: K | T, left: Value, right: Value) -> Value:
     if op is K.IS: return int(sort_key(left) == sort_key(right))
     if op in (K.AND, K.OR): return logic(op, left, right)
     if left is None or right is None: return None
-    if compare := COMPARISONS.get(op): return int(compare(sort_key(left), sort_key(right)))
+    if comparison := COMPARISONS.get(op): return int(comparison(sort_key(left), sort_key(right)))
     if op is T.CONCAT: return as_text(left) + as_text(right)
     if op is T.PERCENT: return remainder(left, right)
     if op in ARITHMETIC: return arithmetic(op, left, right)
@@ -120,14 +127,52 @@ def binary(op: K | T, left: Value, right: Value) -> Value:
     raise SQLError(f"unsupported operator: {op.name}")
 
 
-def walk(node: Expr) -> Value:
+def column_affinity(type_name: str | None) -> Affinity:
+    if not (declared := (type_name or "").upper()): return Affinity.BLOB
+    if "INT" in declared: return Affinity.INTEGER
+    if any(word in declared for word in ("CHAR", "CLOB", "TEXT")): return Affinity.TEXT
+    if "BLOB" in declared: return Affinity.BLOB
+    if any(word in declared for word in ("REAL", "FLOA", "DOUB")): return Affinity.REAL
+    return Affinity.NUMERIC
+
+
+def to_numeric(text: str) -> int | float | str:
+    if not (match := NUMBER_PREFIX.match(text)) or text[match.end():].strip(" \t\n\v\f\r"): return text
+    return to_number(text)
+
+
+def apply_affinity(value: Value, affinity: Affinity) -> Value:
+    if value is None or isinstance(value, bytes) or affinity is Affinity.BLOB: return value
+    if affinity is Affinity.TEXT: return as_text(value)
+    if isinstance(number := to_numeric(value) if isinstance(value, str) else value, str): return number
+    if affinity is Affinity.REAL: return float(number)
+    if isinstance(number, float) and MIN_INT < number < MAX_INT and number.is_integer(): return int(number)
+    return number
+
+
+def comparison_affinity(left: Expr, right: Expr) -> Affinity:
+    found = [node.affinity for node in (left, right) if isinstance(node, BoundColumn)]
+    if NUMERIC_AFFINITIES.intersection(found): return Affinity.NUMERIC
+    if found == [Affinity.TEXT]: return Affinity.TEXT
+    return Affinity.BLOB
+
+
+def compare(op: K | T, left: Expr, right: Expr, row: Record) -> Value:
+    affinity = comparison_affinity(left, right)
+    return binary(op, apply_affinity(walk(left, row), affinity), apply_affinity(walk(right, row), affinity))
+
+
+def walk(node: Expr, row: Record) -> Value:
     match node:
         case Literal(value) if not isinstance(value, K): return value
-        case Unary(op, operand): return unary(op, walk(operand))
-        case Binary(op, left, right): return binary(op, walk(left), walk(right))
+        case Literal(K() as keyword): raise SQLError(f"unsupported expression: {keyword.name}")
+        case BoundColumn(index, _): return row[index]
+        case Unary(op, operand): return unary(op, walk(operand, row))
+        case Binary(op, left, right) if op is K.IS or op in COMPARISONS: return compare(op, left, right, row)
+        case Binary(op, left, right): return binary(op, walk(left, row), walk(right, row))
     raise SQLError(f"unsupported expression: {type(node).__name__}")
 
 
-def evaluate(node: Expr) -> Value:
-    try: return walk(node)
+def evaluate(node: Expr, row: Record = ()) -> Value:
+    try: return walk(node, row)
     except RecursionError: raise SQLError("expression tree is too large") from None

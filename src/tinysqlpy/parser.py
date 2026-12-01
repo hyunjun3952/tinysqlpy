@@ -1,14 +1,37 @@
+from collections.abc import Callable
+from typing import cast
+
 from .keywords import Keyword as K
 from .keywords import can_be_identifier, is_join_keyword
 from .lexer import MAX_PARAM_NUMBER, Lexer, SQLError
-from .nodes import Between, Binary, Collate, Column, ColumnDef, CreateTable, ForeignKey, In, Like, Literal, Param, Row, Unary
-from .tokens import Token
+from .nodes import (
+    Between,
+    Binary,
+    Collate,
+    Column,
+    ColumnDef,
+    CreateTable,
+    Expr,
+    ForeignKey,
+    In,
+    Insert,
+    Like,
+    Literal,
+    Param,
+    ResultColumn,
+    Row,
+    Select,
+    Star,
+    Stmt,
+    Unary,
+)
+from .tokens import ParamValue, Token
 from .tokens import TokenKind as T
 
 AND_LEVEL, NOT_LEVEL, PREDICATE_LEVEL, UNARY_LEVEL = 2, 3, 4, 11
 CONSTANTS = {T.INTEGER, T.REAL, T.STR, T.BLOB, K.NULL, K.CURRENT_DATE, K.CURRENT_TIME, K.CURRENT_TIMESTAMP}
 PREDICATES = {K.NOT, K.IS, K.IN, K.LIKE, K.GLOB, K.REGEXP, K.MATCH, K.BETWEEN, K.ISNULL, K.NOTNULL}
-LEVELS = {
+LEVELS: dict[K | T, int] = {
     K.OR: 1, K.AND: AND_LEVEL, T.EQ: PREDICATE_LEVEL, T.NE: PREDICATE_LEVEL, **dict.fromkeys(PREDICATES, PREDICATE_LEVEL),
     T.LT: 5, T.LTE: 5, T.GT: 5, T.GTE: 5, T.AMP: 6, T.PIPE: 6, T.SHL: 6, T.SHR: 6,
     T.PLUS: 7, T.MINUS: 7, T.STAR: 8, T.SLASH: 8, T.PERCENT: 8,
@@ -17,9 +40,9 @@ LEVELS = {
 
 
 class Parser:
-    def __init__(self, text: str):
+    def __init__(self, text: str) -> None:
         self.src = text; self.tokens = Lexer(text).tokenize(); self.pos = 0
-        self.max_param = 0; self.param_names = {}; self.semantic_error = None
+        self.max_param = 0; self.param_names: dict[str, int] = {}; self.semantic_error: SQLError | None = None
 
     def peek(self) -> Token: return self.tokens[self.pos]
 
@@ -28,18 +51,18 @@ class Parser:
         return token
 
     @staticmethod
-    def key(token: Token): return token.value if token.kind is T.KEYWORD else token.kind
+    def key(token: Token) -> K | T: return cast(K, token.value) if token.kind is T.KEYWORD else token.kind
 
-    def accept(self, key) -> Token | None: return self.advance() if self.key(self.peek()) is key else None
+    def accept(self, key: K | T) -> Token | None: return self.advance() if self.key(self.peek()) is key else None
 
-    def expect(self, key):
+    def expect(self, key: K | T) -> None:
         if not self.accept(key): raise self.error()
 
     def error(self, token: Token | None = None) -> SQLError:
         if (token := token or self.peek()).kind is T.EOF: return SQLError("incomplete input")
         return SQLError(f'near "{token.text(self.src)}": syntax error')
 
-    def expr(self, min_level: int = 1):
+    def expr(self, min_level: int = 1) -> Expr:
         left = self.prefix()
         while (level := LEVELS.get(key := self.key(self.peek()), 0)) >= min_level:
             if key is K.COLLATE: self.advance(); left = Collate(left, self.name())
@@ -47,21 +70,22 @@ class Parser:
             else: self.advance(); left = Binary(key, left, self.expr(level + 1))
         return left
 
-    def prefix(self):
+    def prefix(self) -> Expr:
         if self.accept(K.NOT): return Unary(K.NOT, self.expr(NOT_LEVEL))
         if self.accept(T.MINUS): return self.negation()
         for op in (T.PLUS, T.TILDE):
             if self.accept(op): return Unary(op, self.expr(UNARY_LEVEL))
         return self.primary()
 
-    def negation(self):
+    def negation(self) -> Expr:
         if (token := self.peek()).kind is not T.REAL or token.text(self.src).lstrip("0") != str(1 << 63):
             return Unary(T.MINUS, self.expr(UNARY_LEVEL))
         self.advance(); return Literal(-(1 << 63))
 
-    def predicate(self, left):
+    def predicate(self, left: Expr) -> Expr:
         token = self.advance()
         if negated := token.value is K.NOT: token = self.advance()
+        node: Expr
         match token.value:
             case K.ISNULL if not negated: node = Binary(K.IS, left, Literal(None))
             case K.NOTNULL if not negated: node = Binary(K.IS, left, Literal(None)); negated = True
@@ -83,7 +107,7 @@ class Parser:
             case _: raise self.error(token)
         return Unary(K.NOT, node) if negated else node
 
-    def expr_list(self) -> tuple:
+    def expr_list(self) -> tuple[Expr, ...]:
         self.expect(T.LPAREN)
         if self.accept(T.RPAREN): return ()
         items = [self.expr()]
@@ -91,7 +115,7 @@ class Parser:
         self.expect(T.RPAREN)
         return tuple(items)
 
-    def primary(self):
+    def primary(self) -> Expr:
         match (token := self.peek()).kind:
             case T.INTEGER | T.REAL | T.STR | T.BLOB: self.advance(); return Literal(token.value)
             case T.PARAM: self.advance(); return self.param(token.value)
@@ -102,14 +126,14 @@ class Parser:
             case K.CAST | K.RAISE: self.advance(); raise self.error()
         return self.column()
 
-    def group(self):
+    def group(self) -> Expr:
         items = [self.expr()]
         while self.accept(T.COMMA): items.append(self.expr())
         self.expect(T.RPAREN)
         if len(items) == 1: return items[0]
         return Row(tuple(items))
 
-    def wrapped(self):
+    def wrapped(self) -> Expr:
         self.expect(T.LPAREN); node = self.expr(); self.expect(T.RPAREN)
         return node
 
@@ -129,7 +153,7 @@ class Parser:
         quote = first.value[1] if first.kind is T.QUOTED_IDENT and len(parts) == 1 else None
         return Column(tuple(parts), quote)
 
-    def param(self, value: tuple) -> Param:
+    def param(self, value: ParamValue) -> Param:
         kind, detail = value
         if kind == "numbered": self.max_param = max(self.max_param, detail); return Param(detail)
         if number := self.param_names.get(detail): return Param(number, detail)
@@ -137,6 +161,44 @@ class Parser:
         self.max_param += 1
         if kind == "named": self.param_names[detail] = self.max_param
         return Param(self.max_param, detail)
+
+    def statement(self) -> Stmt:
+        match self.key(self.peek()):
+            case K.CREATE: return self.create_table()
+            case K.INSERT: return self.insert()
+            case K.SELECT: return self.select()
+            case _: raise self.error()
+
+    def comma_list[Item](self, item: Callable[[], Item]) -> tuple[Item, ...]:
+        items = [item()]
+        while self.accept(T.COMMA): items.append(item())
+        return tuple(items)
+
+    def parenthesized[Item](self, item: Callable[[], Item]) -> tuple[Item, ...]:
+        self.expect(T.LPAREN); items = self.comma_list(item); self.expect(T.RPAREN)
+        return items
+
+    def insert(self) -> Insert:
+        self.expect(K.INSERT); self.expect(K.INTO)
+        table = self.name()
+        columns = self.parenthesized(self.name) if self.peek().kind is T.LPAREN else ()
+        self.expect(K.VALUES)
+        rows = self.comma_list(lambda: self.parenthesized(self.expr))
+        if len({len(row) for row in rows}) > 1: self.semantic_error = SQLError("all VALUES must have the same number of terms")
+        return Insert(table, columns, rows)
+
+    def select(self) -> Select:
+        self.expect(K.SELECT)
+        columns = self.comma_list(self.result_column)
+        table = self.name() if self.accept(K.FROM) else None
+        where = self.expr() if self.accept(K.WHERE) else None
+        return Select(columns, table, where)
+
+    def result_column(self) -> ResultColumn | Star:
+        if self.accept(T.STAR): return Star()
+        node = self.expr()
+        if self.accept(K.AS) or self.is_word() or self.peek().kind is T.STR: return ResultColumn(node, self.name())
+        return ResultColumn(node)
 
     def create_table(self) -> CreateTable:
         self.expect(K.CREATE); self.expect(K.TABLE)
@@ -172,7 +234,7 @@ class Parser:
         if not (self.is_word() or self.peek().kind is T.STR): raise self.error()
         return self.name()
 
-    def generated(self, column: ColumnDef):
+    def generated(self, column: ColumnDef) -> None:
         column.generated = self.wrapped()
         if not self.is_word(): return
         if (storage := self.name().lower()) not in ("stored", "virtual"):
@@ -201,7 +263,7 @@ class Parser:
         self.expect(K.NO); self.expect(K.ACTION)
         return "NO ACTION"
 
-    def defer_clause(self, column: ColumnDef, negated: bool):
+    def defer_clause(self, column: ColumnDef, negated: bool) -> None:
         self.expect(K.DEFERRABLE)
         deferred = False
         if self.accept(K.INITIALLY):
@@ -227,11 +289,11 @@ class Parser:
         if end == start: return None
         return self.src[self.tokens[start].start:self.tokens[end - 1].end]
 
-    def signed_number(self):
+    def signed_number(self) -> None:
         if not self.accept(T.PLUS): self.accept(T.MINUS)
         if not (self.accept(T.INTEGER) or self.accept(T.REAL)): raise self.error()
 
-    def default_value(self):
+    def default_value(self) -> Expr:
         if self.peek().kind is T.LPAREN: return self.wrapped()
         if sign := self.accept(T.PLUS) or self.accept(T.MINUS):
             if self.key(self.peek()) not in CONSTANTS: raise self.error()
@@ -244,16 +306,16 @@ class Parser:
         return Literal(text)
 
 
-def parse_stmt(text: str) -> CreateTable:
+def parse_stmt(text: str) -> Stmt:
     parser = Parser(text)
-    try: node = parser.create_table()
+    try: node = parser.statement()
     except RecursionError: raise SQLError("parser stack overflow") from None
     parser.accept(T.SEMICOLON); parser.expect(T.EOF)
     if parser.semantic_error: raise parser.semantic_error
     return node
 
 
-def parse_expr(text: str):
+def parse_expr(text: str) -> Expr:
     parser = Parser(text)
     try: node = parser.expr()
     except RecursionError: raise SQLError("parser stack overflow") from None
