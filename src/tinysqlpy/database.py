@@ -65,7 +65,7 @@ def build_row(table: Table, rowid: int, given: dict[int, Expr]) -> Record:
     for position, column in enumerate(table.columns):
         if position == table.rowid_column: values.append(rowid); continue
         if column.generated is not None: values.append(None); continue
-        expr = given[position] if position in given else bind(column.default or Literal(None), None)
+        expr = given.get(position) or bind(column.default or Literal(None), None)
         values.append(apply_affinity(evaluate(expr), table.affinities[position]))
     for position, expr in table.generated:
         values[position] = apply_affinity(evaluate(expr, (rowid, *values)), table.affinities[position])
