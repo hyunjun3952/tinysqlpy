@@ -19,11 +19,14 @@ uv run pytest
 uv run pytest tests/test_lexer.py
 uv run pytest tests/test_lexer.py::NumberTest::test_integers
 uv run ruff check
+uv run pyrefly check
+uv run pre-commit install
+uv run pre-commit run --all-files
 uv run tinysqlpy
 uv build
 ```
 
-Ruff is not a project dependency, so `uv run ruff` relies on a `ruff` found on `PATH`.
+The pre-commit hook runs `ruff check` and `pyrefly check`, not the tests.
 
 ## Architecture
 
@@ -69,4 +72,5 @@ Everything else, such as triggers, views, CTEs, window functions, subqueries, `A
 
 - Code is hand-formatted: the Ruff formatter is disabled for all Python files, so do not run it. Line length is 130.
 - One-line compound statements (`if x: return y`, `a; b`) are used deliberately (`E701` and `E702` are ignored).
+- Pyrefly runs with the `strict` preset. Test parameters may stay unannotated.
 - Tests are `unittest.TestCase` classes run by pytest. They are table-driven, with several cases per line and `subTest` for each case. Lexer tests extend `LexerTestCase` and use its `lex`, `assert_token` and `assert_error` helpers.
