@@ -606,11 +606,14 @@ class JournalTest(FileTestCase):
         with patch.object(database.pager, "file", UnclosableFile(database.pager.file, 0)): database.pager.close()
 
     def test_interrupt_at_the_end_of_a_commit(self):
-        database = self.file_database(["CREATE TABLE t(a)"])
-        with patch.object(database.pager, "dirty", InterruptedPages()), self.assertRaises(KeyboardInterrupt):
-            database.execute("CREATE TABLE u(a)")
-        for sql in ["CREATE TABLE v(a)", "INSERT INTO v VALUES (1)"]: database.execute(sql)
-        self.assert_file(database, ["SELECT * FROM u", "SELECT * FROM v"])
+        for database in (Database(), self.file_database()):
+            with self.subTest(path=database.pager.path):
+                database.execute("CREATE TABLE t(a)")
+                with patch.object(database.pager, "dirty", InterruptedPages()), self.assertRaises(KeyboardInterrupt):
+                    database.execute("CREATE TABLE u(a)")
+                for sql in ["CREATE TABLE v(a)", "INSERT INTO v VALUES (1)"]: database.execute(sql)
+                self.assertEqual([database.execute(f"SELECT * FROM {name}") for name in "uv"], [[], [(1,)]])
+        self.assertEqual(self.sqlite("PRAGMA integrity_check"), [[("ok",)]])
 
     def test_io_errors_name_their_cause(self):
         database = self.file_database(["CREATE TABLE t(a)"])
@@ -795,7 +798,8 @@ class CreateTableTest(DatabaseTestCase):
                 self.assertEqual(database.tables, {})
 
     def test_too_deep(self):
-        self.assert_error("SELECT " + "1+" * 100_000 + "1", "expression tree is too large")
+        for sql in ["SELECT " + "1+" * 100_000 + "1", f"CREATE TABLE u(a DEFAULT (1{'+1' * 100_000}))"]:
+            self.assert_error(sql, "expression tree is too large")
 
     def test_unknown_nodes_have_no_silent_children(self):
         self.assertEqual(children(Literal(1)), ())
