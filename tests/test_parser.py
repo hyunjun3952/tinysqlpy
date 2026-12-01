@@ -9,6 +9,7 @@ from tinysqlpy.nodes import (
     Column,
     ColumnDef,
     CreateTable,
+    DropTable,
     ForeignKey,
     Insert,
     Literal,
@@ -51,6 +52,25 @@ class CreateTableTest(ParserTestCase):
         ]:
             with self.subTest(text=text):
                 self.assertEqual(parse_stmt(f"CREATE TABLE {text}({text})"), CreateTable(name, (ColumnDef(name),)))
+
+
+class DropTableTest(ParserTestCase):
+    def test_drop(self):
+        for sql, expected in [
+            ("DROP TABLE t", DropTable("t")), ('drop table "a b";', DropTable("a b")),
+            ("DROP TABLE IF EXISTS t", DropTable("t", True)),
+        ]:
+            with self.subTest(sql=sql):
+                self.assertEqual(parse_stmt(sql), expected)
+
+    def test_errors(self):
+        for sql, near in [
+            ("DROP t", "t"), ("DROP INDEX i", "INDEX"), ("DROP TABLE select", "select"), ("DROP TABLE t x", "x"),
+            ("DROP TABLE IF t", "t"), ("DROP TABLE IF NOT EXISTS t", "NOT"),
+        ]:
+            self.assert_error(sql, f'near "{near}": syntax error')
+        for sql in ["DROP", "DROP TABLE", "DROP TABLE IF", "DROP TABLE IF EXISTS"]:
+            self.assert_error(sql, "incomplete input")
 
 
 class ColumnDefTest(ParserTestCase):

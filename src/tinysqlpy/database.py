@@ -3,7 +3,7 @@ from graphlib import CycleError, TopologicalSorter
 from .binder import bind, column_indexes, is_constant
 from .evaluator import MAX_INT, Record, Value, apply_affinity, collate, evaluate, fold, truth
 from .lexer import SQLError
-from .nodes import Affinity, ColumnDef, CreateTable, Expr, Insert, Literal, ResultColumn, Select, Star
+from .nodes import Affinity, ColumnDef, CreateTable, DropTable, Expr, Insert, Literal, ResultColumn, Select, Star
 from .parser import parse_stmt
 from .table import ROWID_NAMES, Table
 
@@ -96,6 +96,7 @@ class Database:
         try:
             match statement:
                 case CreateTable(): self.create_table(statement); return None
+                case DropTable(): self.drop_table(statement); return None
                 case Insert(): self.insert(statement); return None
                 case Select(): return self.select(statement)
         except RecursionError: raise SQLError("expression tree is too large") from None
@@ -120,6 +121,10 @@ class Database:
         table.generated = generation_order(table)
         table.checks = [(check.label, bind(check.expr, table)) for column in statement.columns for check in column.checks]
         self.tables[key] = table
+
+    def drop_table(self, statement: DropTable) -> None:
+        if self.tables.pop(fold(statement.name), None) is not None or statement.if_exists: return
+        raise SQLError(f"no such table: {statement.name}")
 
     def insert(self, statement: Insert) -> None:
         table = self.table(statement.table)

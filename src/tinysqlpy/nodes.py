@@ -107,6 +107,11 @@ class CreateTable:  # create table statement
     if_not_exists: bool = False
 
 @dataclass
+class DropTable:
+    name: str
+    if_exists: bool = False
+
+@dataclass
 class Insert:  # insert ... values statement
     table: str
     columns: tuple[str, ...]
@@ -126,4 +131,4 @@ class Select:  # single-table select statement
     table: str | None = None
     where: Expr | None = None
 
-type Stmt = CreateTable | Insert | Select
+type Stmt = CreateTable | DropTable | Insert | Select

@@ -272,5 +272,20 @@ class CreateTableTest(DatabaseTestCase):
         self.assert_error("SELECT " + "1+" * 100_000 + "1", "expression tree is too large")
 
 
+class DropTableTest(DatabaseTestCase):
+    def test_drop(self):
+        for sql in ["DROP TABLE t", "drop table if exists T;"]:
+            database = self.database()
+            with self.subTest(sql=sql):
+                self.assertIsNone(database.execute(sql))
+                self.assertEqual(database.tables, {})
+                database.execute("CREATE TABLE t(c)")
+                self.assertEqual(database.execute("SELECT * FROM t"), [])
+
+    def test_missing_table(self):
+        for sql in ["DROP TABLE nope", "DROP TABLE IF EXISTS nope"]:
+            self.assert_like_sqlite(sql)
+
+
 if __name__ == "__main__":
     unittest.main()

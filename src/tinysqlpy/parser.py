@@ -12,6 +12,7 @@ from .nodes import (
     Column,
     ColumnDef,
     CreateTable,
+    DropTable,
     Expr,
     ForeignKey,
     In,
@@ -167,6 +168,7 @@ class Parser:
     def statement(self) -> Stmt:
         match self.key(self.peek()):
             case K.CREATE: return self.create_table()
+            case K.DROP: return self.drop_table()
             case K.INSERT: return self.insert()
             case K.SELECT: return self.select()
             case _: raise self.error()
@@ -207,6 +209,11 @@ class Parser:
         if if_not_exists := self.accept(K.IF) is not None: self.expect(K.NOT); self.expect(K.EXISTS)
         name = self.name(); columns = self.parenthesized(self.column_def)
         return CreateTable(name, columns, if_not_exists)
+
+    def drop_table(self) -> DropTable:
+        self.expect(K.DROP); self.expect(K.TABLE)
+        if if_exists := self.accept(K.IF) is not None: self.expect(K.EXISTS)
+        return DropTable(self.name(), if_exists)
 
     def column_def(self) -> ColumnDef:
         column = ColumnDef(self.name(), self.type_name())
