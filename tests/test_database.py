@@ -708,6 +708,12 @@ class SqliteFileTest(FileTestCase):
         self.sqlite("CREATE TABLE t(a CHECK (a < CURRENT_TIMESTAMP))", "INSERT INTO t VALUES (1)")
         self.assertEqual(self.file_database().execute("SELECT * FROM t"), [(1,)])
 
+    def test_shared_root_pages(self):
+        self.sqlite("CREATE TABLE t(a)", "CREATE TABLE u(a)", "CREATE VIEW v AS SELECT a FROM t", "CREATE VIEW w AS SELECT 1")
+        self.file_database().close()
+        self.sqlite("PRAGMA writable_schema=ON", "UPDATE sqlite_schema SET rootpage = 2 WHERE name = 'u'")
+        with self.assertRaisesRegex(SQLError, "database disk image is malformed"): Database(self.path)
+
     def test_name_conflicts(self):
         setup = ["CREATE TABLE t(a)", "CREATE VIEW v AS SELECT a FROM t", "CREATE INDEX i ON t(a)"]
         self.sqlite(*setup)
