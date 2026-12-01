@@ -414,6 +414,12 @@ class FileTest(FileTestCase):
         database.close()
         self.assert_file(self.file_database(), ["SELECT * FROM t59", "SELECT * FROM t1"])
 
+    def test_invalid_text_survives_an_update(self):
+        database = self.file_database(["CREATE TABLE t(a TEXT, b)"])
+        for text in ("EDB280", "EDA080FF", "80"): database.execute(f"INSERT INTO t VALUES (x'{text}' || '', 0)")
+        database.execute("UPDATE t SET b = 1")
+        self.assertEqual(self.sqlite("SELECT hex(a) FROM t"), [[("EDB280",), ("EDA080FF",), ("80",)]])
+
     def test_failed_statement_changes_nothing(self):
         database = self.file_database(["CREATE TABLE t(a UNIQUE)", "INSERT INTO t VALUES (1)"])
         with open(self.path, "rb") as file: before = file.read()

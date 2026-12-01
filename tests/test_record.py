@@ -48,8 +48,13 @@ class RecordTest(unittest.TestCase):
                 self.assertEqual([(type(value), value) for value in decoded], [(type(value), value) for value in values])
 
     def test_invalid_text_keeps_its_bytes(self):
-        data = bytes.fromhex("020fff")
-        self.assertEqual(encode_record(decode_record(data)), data)
+        for text in ["ff", "edb280", "eda080", "eda080ff", "edb280eda080", "c3a9edb3bf80", "eda0"]:
+            data = encode_record((bytes.fromhex(text),))
+            data = data[:1] + bytes((data[1] + 1,)) + data[2:]
+            with self.subTest(text=text): self.assertEqual(encode_record(decode_record(data)), data)
+
+    def test_text_with_both_kinds_of_surrogates(self):
+        self.assertEqual(encode_record(("\udcff\ud800",)), bytes.fromhex("0215ffeda080"))
 
     def test_nan_is_null(self):
         self.assertEqual(decode_record(bytes.fromhex("02077ff8000000000000")), (None,))

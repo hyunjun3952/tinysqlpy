@@ -3,6 +3,7 @@ import struct
 
 from .evaluator import Record, Value
 from .lexer import SQLError
+from .text import decode_text, encode_text
 
 FIXED_SIZES = (0, 1, 2, 3, 4, 6, 8, 8, 0, 0)
 
@@ -27,16 +28,6 @@ def read_varint(data: bytes, offset: int) -> tuple[int, int]:
 
 
 def signed(number: int) -> int: return number - (1 << 64) if number >= 1 << 63 else number
-
-
-def encode_text(text: str) -> bytes:
-    try: return text.encode(errors="surrogateescape")
-    except UnicodeEncodeError: return text.encode(errors="surrogatepass")
-
-
-def decode_text(data: bytes) -> str:
-    try: return data.decode(errors="surrogatepass")
-    except UnicodeDecodeError: return data.decode(errors="surrogateescape")
 
 
 def encode_value(value: Value) -> tuple[int, bytes]:

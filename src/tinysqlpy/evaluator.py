@@ -9,6 +9,7 @@ from .keywords import Keyword as K
 from .lexer import SQLError
 from .nodes import Affinity, Between, Binary, BoundColumn, Collate, Expr, In, Like, Literal, Unary
 from .patterns import glob_pattern, like_pattern
+from .text import decode_text, encode_text
 from .tokens import TokenKind as T
 
 type Value = int | float | str | bytes | None
@@ -62,7 +63,7 @@ def real_text(number: float) -> str:
 
 
 def as_text(value: Value) -> str:
-    if isinstance(value, bytes): return value.decode(errors="surrogateescape")
+    if isinstance(value, bytes): return decode_text(value)
     if isinstance(value, float): return real_text(value)
     return str(value)
 
@@ -136,7 +137,7 @@ def binary(op: K | T, left: Value, right: Value) -> Value:
     if op in (K.AND, K.OR): return logic(op, left, right)
     if left is None or right is None: return None
     if comparison := COMPARISONS.get(op): return int(comparison(sort_key(left), sort_key(right)))
-    if op is T.CONCAT: return as_text(left) + as_text(right)
+    if op is T.CONCAT: return decode_text(encode_text(as_text(left)) + encode_text(as_text(right)))
     if op is T.PERCENT: return remainder(left, right)
     if op in ARITHMETIC: return arithmetic(op, left, right)
     if op in BITWISE: return bitwise(op, to_int(left), to_int(right))
