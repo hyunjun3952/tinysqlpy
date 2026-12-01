@@ -34,6 +34,7 @@ from .tokens import ParamValue, Token
 from .tokens import TokenKind as T
 
 AND_LEVEL, NOT_LEVEL, PREDICATE_LEVEL, UNARY_LEVEL = 2, 3, 4, 11
+MAX_NESTING = 100
 CONSTANTS = {T.INTEGER, T.REAL, T.STR, T.BLOB, K.NULL, K.CURRENT_DATE, K.CURRENT_TIME, K.CURRENT_TIMESTAMP}
 PREDICATES = {K.NOT, K.IS, K.IN, K.LIKE, K.GLOB, K.REGEXP, K.MATCH, K.BETWEEN, K.ISNULL, K.NOTNULL}
 LEVELS: dict[K | T, int] = {
@@ -48,6 +49,7 @@ class Parser:
     def __init__(self, text: str) -> None:
         self.src = text; self.tokens = Lexer(text).tokenize(); self.pos = 0
         self.max_param = 0; self.param_names: dict[str, int] = {}; self.semantic_error: SQLError | None = None
+        self.nesting = 0
 
     def peek(self) -> Token: return self.tokens[self.pos]
 
@@ -68,11 +70,14 @@ class Parser:
         return SQLError(f'near "{token.text(self.src)}": syntax error')
 
     def expr(self, min_level: int = 1) -> Expr:
+        if self.nesting >= MAX_NESTING: raise SQLError("parser stack overflow")
+        self.nesting += 1
         left = self.prefix()
         while (level := LEVELS.get(key := self.key(self.peek()), 0)) >= min_level:
             if key is K.COLLATE: self.advance(); left = Collate(left, self.name())
             elif key in PREDICATES: left = self.predicate(left)
             else: self.advance(); left = Binary(key, left, self.expr(level + 1))
+        self.nesting -= 1
         return left
 
     def prefix(self) -> Expr:

@@ -476,6 +476,15 @@ class FileTest(FileTestCase):
                 with self.subTest(attempt=attempt), self.assertRaisesRegex(SQLError, "broken"): database.execute("SELECT 1")
         self.assertEqual(database.execute("SELECT * FROM u"), [])
 
+    def test_deepest_schema_loads_from_a_deep_stack(self):
+        def nested(depth, action): return action() if not depth else nested(depth - 1, action)
+        check = f"a{'+1' * 249}"
+        parentheses = f"{'(' * 98}a{')' * 98}"
+        self.file_database([f"CREATE TABLE t(a CHECK ({check}), b CHECK ({parentheses}))"]).close()
+        database = nested(300, self.file_database)
+        nested(300, lambda: database.execute("INSERT INTO t VALUES (1, 1)"))
+        self.assertEqual(database.execute("SELECT * FROM t"), [(1, 1)])
+
     def test_failed_statement_changes_nothing(self):
         database = self.file_database(["CREATE TABLE t(a UNIQUE)", "INSERT INTO t VALUES (1)"])
         with open(self.path, "rb") as file: before = file.read()
@@ -748,6 +757,19 @@ class CreateTableTest(DatabaseTestCase):
 
     def test_too_deep(self):
         self.assert_error("SELECT " + "1+" * 100_000 + "1", "expression tree is too large")
+
+    def test_depth_limit(self):
+        chain, collations = "+1" * 250, " COLLATE nocase" * 250
+        for sql, message in [
+            (f"SELECT 1{chain}", "expression tree is too large"),
+            (f"SELECT a FROM t WHERE a{chain}", "expression tree is too large"),
+            (f"CREATE TABLE u(a DEFAULT (1{chain}))", "expression tree is too large"),
+            (f"SELECT a FROM t ORDER BY a{collations}", "expression tree is too large"),
+            (f"SELECT {'(' * 100}1{')' * 100}", "parser stack overflow"), (f"SELECT {'- ' * 100}1", "parser stack overflow"),
+        ]:
+            self.assert_error(sql, message)
+        for sql in [f"SELECT 1{'+1' * 249}", f"SELECT {'(' * 99}250{')' * 99}"]:
+            self.assert_rows([(sql, [(250,)])])
 
     def test_unrunnable_expressions(self):
         dot = 'the "." operator prohibited in generated columns'

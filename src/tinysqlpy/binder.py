@@ -5,6 +5,8 @@ from .nodes import Affinity, Between, Binary, BoundColumn, Collate, Column, Expr
 from .table import ROWID_NAMES, Table
 from .tokens import QuoteKind
 
+MAX_EXPR_DEPTH = 250
+
 
 def unsupported(node: Expr) -> SQLError: return SQLError(f"unsupported expression: {type(node).__name__}")
 
@@ -69,9 +71,20 @@ def is_qualified(node: Expr) -> bool:
     return any(map(is_qualified, children(node)))
 
 
+def require_shallow(node: Expr) -> None:
+    level = (node,)
+    for _ in range(MAX_EXPR_DEPTH):
+        if not (level := tuple(part for parent in level for part in children(parent))): return
+    raise SQLError("expression tree is too large")
+
+
 def bind(node: Expr, table: Table | None, aliases: dict[str, Expr] | None = None) -> Expr:
-    aliases = aliases or {}
-    def child(part: Expr) -> Expr: return bind(part, table, aliases)
+    require_shallow(node)
+    return bind_tree(node, table, aliases or {})
+
+
+def bind_tree(node: Expr, table: Table | None, aliases: dict[str, Expr]) -> Expr:
+    def child(part: Expr) -> Expr: return bind_tree(part, table, aliases)
     match node:
         case Literal(): return node
         case Column(): return resolve(node, table, aliases)
