@@ -6,6 +6,7 @@ from .nodes import Affinity, BoundColumn, ColumnDef, Expr
 from .record import decode_record, encode_record, malformed
 
 ROWID_NAMES = {"rowid", "_rowid_", "oid"}
+ROWID = -1
 
 
 class Table:
@@ -29,6 +30,7 @@ class Table:
     def position(self, name: str) -> int | None: return self.positions.get(fold(name))
 
     def bound(self, position: int) -> BoundColumn:
+        if position == ROWID: return BoundColumn(0, Affinity.INTEGER)
         return BoundColumn(position + 1, self.affinities[position], self.collations[position])
 
     def encode(self, values: Record) -> bytes:

@@ -3,7 +3,7 @@ from collections.abc import Callable, Container, Iterable
 from graphlib import CycleError, TopologicalSorter
 from typing import Any
 
-from .binder import bind, column_indexes, is_constant, is_qualified, require_runnable, require_shallow
+from .binder import bind, column_positions, is_constant, is_qualified, require_runnable, require_shallow
 from .btree import BTree
 from .evaluator import (
     MAX_INT,
@@ -41,12 +41,11 @@ from .nodes import (
 from .pager import SCHEMA_COOKIE, Pager
 from .parser import parse_stmt
 from .record import decode_record, encode_record, malformed
-from .table import ROWID_NAMES, Table
+from .table import ROWID, ROWID_NAMES, Table
 from .tokens import TokenKind as T
 
 type Rows = list[Record]
 
-ROWID = -1
 MAX_COLUMNS = 2000
 
 
@@ -69,8 +68,8 @@ def generation_order(table: Table) -> list[tuple[int, Expr]]:
     }
     graph: dict[int, list[int]] = {}
     for position, expr in exprs.items():
-        if 0 in (indexes := column_indexes(expr)): raise SQLError("no such column: rowid")
-        graph[position] = [index - 1 for index in indexes if index - 1 in exprs]
+        if ROWID in (used := column_positions(expr)): raise SQLError("no such column: rowid")
+        graph[position] = [other for other in used if other in exprs]
     try: return [(position, exprs[position]) for position in TopologicalSorter(graph).static_order()]
     except CycleError as error:
         raise SQLError(f'generated column loop on "{table.columns[error.args[1][0]].name}"') from None
