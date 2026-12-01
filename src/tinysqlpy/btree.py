@@ -5,12 +5,13 @@ from dataclasses import dataclass
 from itertools import accumulate
 
 from .errors import malformed
-from .pager import Pager
+from .pager import Pager, Parsed
 from .record import encode_varint, read_varint, signed
 from .values import MAX_INT
 
 INTERIOR, LEAF = 5, 13
 MAX_DEPTH = 20
+PARSED_PAGES = 256
 
 type Entry = tuple[int, bytes]
 
@@ -140,9 +141,19 @@ class BTree:
         if (end := position + local + (4 if size > local else 0)) > self.pager.usable: raise malformed()
         return signed(rowid), page[offset:end]
 
+    def remember(self, key: tuple[bytes, int, int], parsed: Parsed) -> None:
+        self.pager.parsed[key] = parsed
+        if len(self.pager.parsed) > PARSED_PAGES: self.pager.parsed.popitem(last=False)
+
     def load(self, number: int, bound: int, depth: int) -> Node:
         if depth > MAX_DEPTH: raise malformed()
         page, start = self.pager.read(number), page_start(number)
+        if (parsed := self.pager.parsed.get(key := (page, start, self.pager.usable))) is None:
+            self.remember(key, parsed := self.parse(page, start))
+        leaf, entries, right = parsed
+        return Node(leaf, [*entries] if leaf else [*entries, (bound, right)])
+
+    def parse(self, page: bytes, start: int) -> Parsed:
         if (kind := page[start]) not in (INTERIOR, LEAF): raise malformed()
         leaf = kind == LEAF
         pointers = start + (8 if leaf else 12)
@@ -150,9 +161,7 @@ class BTree:
         if (first := pointers + 2 * count) > self.pager.usable: raise malformed()
         offsets = struct.unpack_from(f">{count}H", page, pointers)
         if not all(first <= offset < self.pager.usable for offset in offsets): raise malformed()
-        entries = [self.parse_cell(page, offset, leaf) for offset in offsets]
-        if not leaf: entries.append((bound, page[start + 8:start + 12]))
-        return Node(leaf, entries)
+        return leaf, tuple(self.parse_cell(page, offset, leaf) for offset in offsets), b"" if leaf else page[start + 8:start + 12]
 
     def fits(self, number: int, node: Node) -> bool: return used(node) <= self.pager.usable - page_start(number)
 
@@ -167,8 +176,11 @@ class BTree:
             page[content:content + len(cell)] = cell
         struct.pack_into(">BHHHB", page, start, LEAF if node.leaf else INTERIOR, 0, len(offsets), content % 65536, 0)
         if not node.leaf: page[start + 8:start + 12] = node.entries[-1][1]
-        struct.pack_into(f">{len(offsets)}H", page, start + (8 if node.leaf else 12), *offsets)
-        self.pager.write(number, bytes(page))
+        struct.pack_into(f">{len(offsets)}H", page, pointers := start + (8 if node.leaf else 12), *offsets)
+        self.pager.write(number, stored := bytes(page))
+        if content < pointers + 2 * len(offsets): return
+        right = b"" if node.leaf else node.entries[-1][1]
+        self.remember((stored, start, self.pager.usable), (node.leaf, tuple(node.entries[:len(offsets)]), right))
 
     def split(self, node: Node) -> list[Node]:
         if used(node) <= self.pager.usable: return [node]

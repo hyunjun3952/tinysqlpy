@@ -16,6 +16,8 @@ PENDING_BYTE = 1 << 30
 CACHE_PAGES = 2000
 FREE_HEAD, FREE_COUNT, SCHEMA_COOKIE = 32, 36, 40
 
+type Parsed = tuple[bool, tuple[tuple[int, bytes], ...], bytes]
+
 
 def power_of_two(number: int, low: int, high: int) -> bool: return low <= number <= high and not number & number - 1
 
@@ -120,6 +122,7 @@ class Pager:
         self.size = self.committed = 0
         self.counter = b""
         self.cache: OrderedDict[int, bytes] = OrderedDict()
+        self.parsed: OrderedDict[tuple[bytes, int, int], Parsed] = OrderedDict()
         self.dirty: dict[int, bytes] = {}
         self.undo: dict[int, bytes | None] = {}
         self.mark = 0
