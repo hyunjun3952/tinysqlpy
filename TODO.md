@@ -15,24 +15,25 @@
 - [x] `ORDER BY`
 - [x] `LIMIT`
 
-## 3. 저장 계층 (Python) (다음 작업)
+## 3. 저장 계층 (Python) (완료)
 
 메모리의 `Table`을 교체한다.
 
-- [ ] file format
-- [ ] pager
-- [ ] B-tree
-- [ ] rollback journal
+- [x] file format
+- [x] pager
+- [x] B-tree
+- [x] rollback journal
 
-## 4. 기능 확장
+## 4. 기능 확장 (다음 작업)
 
 - [ ] 트랜잭션: `BEGIN`, `COMMIT`, `ROLLBACK`
 - [ ] 집계 함수와 `GROUP BY`
 - [ ] `JOIN`
-- [ ] `CREATE INDEX`
+- [ ] `CREATE INDEX` (`UNIQUE`, `PRIMARY KEY`의 자동 인덱스 포함)
 
 ## 필요해지면
 
+- 파일 잠금
 - 함수 호출, `CAST`, `CASE`
 - 테이블 제약(`PRIMARY KEY (a, b)` 등)
 - 트리거, 뷰, CTE, 윈도우 함수, 서브쿼리, `ALTER`, `PRAGMA`, `ATTACH`, upsert, WAL
