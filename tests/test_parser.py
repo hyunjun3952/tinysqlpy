@@ -4,10 +4,12 @@ import unittest
 from tinysqlpy.errors import SQLError
 from tinysqlpy.keywords import Keyword as K
 from tinysqlpy.nodes import (
+    Begin,
     Binary,
     Check,
     Column,
     ColumnDef,
+    Commit,
     CreateTable,
     Delete,
     DropTable,
@@ -17,6 +19,7 @@ from tinysqlpy.nodes import (
     OrderTerm,
     Param,
     ResultColumn,
+    Rollback,
     Row,
     Select,
     Star,
@@ -55,6 +58,26 @@ class CreateTableTest(ParserTestCase):
         ]:
             with self.subTest(text=text):
                 self.assertEqual(parse_stmt(f"CREATE TABLE {text}({text})"), CreateTable(name, (ColumnDef(name),)))
+
+
+class TransactionTest(ParserTestCase):
+    def test_statements(self):
+        for sql, expected in [
+            ("BEGIN", Begin()), ("begin;", Begin()), ("BEGIN DEFERRED", Begin()), ("BEGIN IMMEDIATE TRANSACTION", Begin()),
+            ("BEGIN EXCLUSIVE TRANSACTION name;", Begin()), ("BEGIN TRANSACTION 'a b'", Begin()), ("COMMIT", Commit()),
+            ("END", Commit()), ("end transaction;", Commit()), ("COMMIT TRANSACTION name", Commit()), ("ROLLBACK", Rollback()),
+            ("ROLLBACK TRANSACTION", Rollback()), ('rollback transaction "a b";', Rollback()),
+        ]:
+            with self.subTest(sql=sql):
+                self.assertEqual(parse_stmt(sql), expected)
+
+    def test_errors(self):
+        for sql, near in [
+            ("BEGIN name", "name"), ("BEGIN DEFERRED IMMEDIATE", "IMMEDIATE"), ("BEGIN TRANSACTION a b", "b"),
+            ("BEGIN TRANSACTION select", "select"), ("COMMIT name", "name"), ("END DEFERRED", "DEFERRED"),
+            ("ROLLBACK name", "name"), ("ROLLBACK TO name", "TO"), ("ROLLBACK TRANSACTION TO name", "TO"),
+        ]:
+            self.assert_error(sql, f'near "{near}": syntax error')
 
 
 class DropTableTest(ParserTestCase):

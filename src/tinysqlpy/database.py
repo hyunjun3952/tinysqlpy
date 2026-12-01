@@ -22,10 +22,12 @@ from .evaluator import (
 from .keywords import Keyword as K
 from .nodes import (
     Affinity,
+    Begin,
     Binary,
     BoundColumn,
     Collate,
     Column,
+    Commit,
     CreateTable,
     Delete,
     DropTable,
@@ -34,6 +36,7 @@ from .nodes import (
     Literal,
     OrderTerm,
     ResultColumn,
+    Rollback,
     Select,
     Star,
     Stmt,
@@ -202,6 +205,7 @@ class Database:
     @engine_stack()
     def __init__(self, path: str | None = None) -> None:
         self.pager, self.stale, self.closed = Pager(path), True, False
+        self.in_transaction = False
         self.tables: dict[str, Table] = {}
         self.unsupported: dict[str, str] = {}
         self.other_names: dict[str, str] = {}
@@ -215,18 +219,61 @@ class Database:
         if self.closed: raise SQLError("cannot operate on a closed database")
         statement = parse_stmt(sql)
         def action() -> Rows | None:
-            if self.stale or self.pager.modified(): self.load()
+            if not isinstance(statement, Commit | Rollback): self.refresh()
             return self.run(statement, sql)
         return self.transaction(action)
 
     def transaction[Result](self, action: Callable[[], Result]) -> Result:
+        self.pager.start_statement()
         try:
-            result = action(); self.pager.commit()
+            result = action()
+            if not self.in_transaction: self.pager.commit()
         except BaseException as error:
-            if self.pager.rollback(): self.stale = True
+            self.revert()
             if not isinstance(error, OSError): raise
             raise SQLError(f"disk I/O error: {error.strerror or type(error).__name__}") from error
         return result
+
+    def revert(self) -> None:
+        if not self.in_transaction:
+            if self.pager.rollback(): self.stale = True
+            return
+        try:
+            if self.pager.undo_statement(): self.stale = True
+        except BaseException: self.abort(); raise
+
+    def abort(self) -> None:
+        self.stale = True
+        self.pager.rollback()
+        self.in_transaction = False
+
+    def refresh(self) -> None:
+        if not self.in_transaction:
+            if self.stale or self.pager.modified(): self.load()
+            return
+        self.require_unchanged()
+        if self.stale: self.read_schema()
+
+    def require_unchanged(self) -> None:
+        try: changed = self.pager.modified()
+        except (SQLError, OSError): self.abort(); raise
+        if not changed: return
+        self.abort()
+        raise SQLError("database is locked")
+
+    def begin(self) -> None:
+        if self.in_transaction: raise SQLError("cannot start a transaction within a transaction")
+        self.pager.start_statement()
+        self.in_transaction = True
+
+    def commit(self) -> None:
+        if not self.in_transaction: raise SQLError("cannot commit - no transaction is active")
+        if self.pager.dirty: self.require_unchanged()
+        self.in_transaction = False
+
+    def rollback(self) -> None:
+        if not self.in_transaction: raise SQLError("cannot rollback - no transaction is active")
+        self.abort()
 
     def run(self, statement: Stmt, sql: str) -> Rows | None:
         match statement:
@@ -236,6 +283,9 @@ class Database:
             case Update(): self.update(statement); return None
             case Delete(): self.delete(statement); return None
             case Select(): return self.select(statement)
+            case Begin(): self.begin(); return None
+            case Commit(): self.commit(); return None
+            case Rollback(): self.rollback(); return None
 
     def schema(self) -> BTree: return BTree(self.pager, 1)
 
@@ -243,6 +293,9 @@ class Database:
         self.stale = True
         self.pager.open()
         if not self.pager.size: BTree.create(self.pager); self.pager.commit()
+        self.read_schema()
+
+    def read_schema(self) -> None:
         rows = [schema_row(payload) for _, payload in self.schema().scan()]
         roots = [root for kind, _, _, root, _ in rows if kind in ("table", "index") and root]
         if len(set(roots)) != len(roots): raise malformed()

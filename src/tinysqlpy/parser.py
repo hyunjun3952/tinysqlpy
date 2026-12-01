@@ -6,12 +6,14 @@ from .keywords import JOIN_KEYWORDS, RESERVED_KEYWORDS
 from .keywords import Keyword as K
 from .lexer import MAX_PARAM_NUMBER, Lexer
 from .nodes import (
+    Begin,
     Between,
     Binary,
     Check,
     Collate,
     Column,
     ColumnDef,
+    Commit,
     CreateTable,
     Delete,
     DropTable,
@@ -24,6 +26,7 @@ from .nodes import (
     OrderTerm,
     Param,
     ResultColumn,
+    Rollback,
     Row,
     Select,
     Star,
@@ -182,7 +185,19 @@ class Parser:
             case K.UPDATE: return self.update()
             case K.DELETE: return self.delete()
             case K.SELECT: return self.select()
+            case K.BEGIN: return self.begin()
+            case K.COMMIT | K.END: self.advance(); self.transaction_name(); return Commit()
+            case K.ROLLBACK: self.advance(); self.transaction_name(); return Rollback()
             case _: raise self.error()
+
+    def begin(self) -> Begin:
+        self.expect(K.BEGIN)
+        if not (self.accept(K.DEFERRED) or self.accept(K.IMMEDIATE)): self.accept(K.EXCLUSIVE)
+        self.transaction_name()
+        return Begin()
+
+    def transaction_name(self) -> None:
+        if self.accept(K.TRANSACTION) and self.peek().kind not in (T.SEMICOLON, T.EOF): self.name()
 
     def comma_list[Item](self, item: Callable[[], Item]) -> tuple[Item, ...]:
         items = [item()]

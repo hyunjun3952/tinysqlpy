@@ -26,7 +26,7 @@
 
 ## 4. 기능 확장 (다음 작업)
 
-- [ ] 트랜잭션: `BEGIN`, `COMMIT`, `ROLLBACK`
+- [x] 트랜잭션: `BEGIN`, `COMMIT`, `ROLLBACK`
 - [ ] 집계 함수와 `GROUP BY`
 - [ ] `JOIN`
 - [ ] `CREATE INDEX` (`UNIQUE`, `PRIMARY KEY`의 자동 인덱스 포함)

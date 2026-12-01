@@ -1,4 +1,5 @@
 import contextlib
+import itertools
 import os
 import random
 import re
@@ -535,6 +536,11 @@ class FileTest(FileTestCase):
                 with self.assertRaisesRegex(SQLError, "attempt to write a readonly database"): database.execute(sql)
                 self.assertEqual(database.execute("SELECT * FROM t"), [(1,)])
                 self.assertFalse(os.path.exists(journal))
+        database.execute("BEGIN")
+        with self.assertRaisesRegex(SQLError, "attempt to write a readonly database"):
+            database.execute("INSERT INTO t VALUES (2)")
+        self.assertEqual(database.execute("SELECT * FROM t"), [(1,)])
+        database.execute("COMMIT")
         with open(journal, "wb") as file: file.write(bytes(512))
         self.assertEqual(self.file_database().execute("SELECT * FROM t"), [(1,)])
         with open(journal, "wb") as file: file.write(JOURNAL_MAGIC)
@@ -587,12 +593,14 @@ class JournalTest(FileTestCase):
     change = "UPDATE t SET b = b || 'changed'"
     everything = "SELECT rowid, * FROM t"
 
-    def crashed_database(self, crash):
+    def crashed_database(self, crash, transaction=False):
         if os.path.exists(self.path): os.remove(self.path)
         database = self.file_database(["CREATE TABLE t(a, b)"])
         for number in range(20): database.execute(f"INSERT INTO t VALUES ({number}, '{'x' * 900}')")
         before = database.execute(self.everything)
-        with crash(database), self.assertRaises((Crash, SQLError)): database.execute(self.change)
+        if transaction: database.execute("BEGIN"); database.execute(self.change)
+        with crash(database), self.assertRaises((Crash, SQLError)):
+            database.execute("COMMIT" if transaction else self.change)
         return database, before
 
     def crashes(self):
@@ -606,14 +614,16 @@ class JournalTest(FileTestCase):
         yield "journal removal", failing_removal
 
     def test_same_database_recovers(self):
-        for name, crash in self.crashes():
-            with self.subTest(name=name):
-                database, before = self.crashed_database(crash)
-                self.assertEqual(database.execute(self.everything), before)
-                database.execute(self.change)
-                self.assertFalse(os.path.exists(f"{self.path}-journal"))
-                self.assert_file(database, [self.everything])
-                database.close()
+        for transaction in (False, True):
+            for name, crash in self.crashes():
+                with self.subTest(name=name, transaction=transaction):
+                    database, before = self.crashed_database(crash, transaction)
+                    self.assertFalse(database.in_transaction)
+                    self.assertEqual(database.execute(self.everything), before)
+                    database.execute(self.change)
+                    self.assertFalse(os.path.exists(f"{self.path}-journal"))
+                    self.assert_file(database, [self.everything])
+                    database.close()
 
     def test_reopened_database_recovers(self):
         for name, crash in self.crashes():
@@ -992,6 +1002,139 @@ class RowidLookupTest(DatabaseTestCase):
         for sql in ["UPDATE t SET u = 'a' WHERE id = 2", "INSERT INTO t VALUES (3, 'b')"]:
             with self.subTest(sql=sql), self.assertRaisesRegex(SQLError, "UNIQUE constraint failed: t.u"): database.execute(sql)
         self.assertEqual(database.execute("SELECT * FROM t"), [(1, "a"), (2, "b")])
+
+
+class TransactionTest(FileTestCase):
+    setup = ["CREATE TABLE t(a INTEGER PRIMARY KEY, b CHECK (b > 0))", "INSERT INTO t VALUES (1, 1)"]
+    everything = "SELECT rowid, * FROM t"
+
+    def assert_script_like_sqlite(self, path, script):
+        if path and os.path.exists(path): os.remove(path)
+        database, reference = Database(path), sqlite3.connect(":memory:", isolation_level=None)
+        self.addCleanup(database.close); self.addCleanup(reference.close)
+        for sql in self.setup: database.execute(sql); reference.execute(sql)
+        for step, sql in enumerate(script):
+            with self.subTest(path=path, step=step, sql=sql):
+                try: expected = reference.execute(sql).fetchall()
+                except sqlite3.Error as error:
+                    with self.assertRaisesRegex(SQLError, f"^{re.escape(str(error))}$"): database.execute(sql)
+                else: self.assertEqual(database.execute(sql) or [], expected)
+                self.assertEqual(database.in_transaction, reference.in_transaction)
+        database.close()
+
+    def test_scripts(self):
+        insert, everything = "INSERT INTO t VALUES (2, 2)", self.everything
+        for script in [
+            ["BEGIN", insert, everything, "COMMIT", everything], ["BEGIN", insert, "ROLLBACK", everything, insert, everything],
+            ["begin deferred transaction;", insert, "end transaction", everything],
+            ["BEGIN IMMEDIATE TRANSACTION name", insert, "COMMIT TRANSACTION other", everything],
+            ["BEGIN EXCLUSIVE", insert, "ROLLBACK TRANSACTION name", everything],
+            ["COMMIT", "END", "ROLLBACK", everything], ["BEGIN", insert, "BEGIN", everything, "COMMIT", "COMMIT", everything],
+            ["BEGIN", "COMMIT", "BEGIN", "ROLLBACK", "ROLLBACK"],
+            [
+                "BEGIN", insert, "INSERT INTO t VALUES (3, 3), (1, 1)", "UPDATE t SET b = 2 - a", "INSERT INTO t VALUES (4, 0)",
+                "DELETE FROM nope", "CREATE TABLE t(x)", everything, "COMMIT", everything,
+            ],
+            [
+                "BEGIN", "CREATE TABLE u(c)", "INSERT INTO u VALUES (1)", "DROP TABLE t", everything, "SELECT * FROM u",
+                "ROLLBACK", everything, "SELECT * FROM u", "CREATE TABLE u(d)", "SELECT d FROM u",
+            ],
+            [
+                "BEGIN", "DROP TABLE t", "CREATE TABLE t(c)", "INSERT INTO t VALUES (7)", "COMMIT", everything,
+                "BEGIN", "DELETE FROM t", "ROLLBACK", everything,
+            ],
+        ]:
+            for path in (None, self.path):
+                self.assert_script_like_sqlite(path, script)
+
+    def test_changes_reach_the_file_on_commit(self):
+        database = self.file_database(self.setup)
+        for sql in ["BEGIN", "INSERT INTO t VALUES (2, 2)", "CREATE TABLE u(c)"]: database.execute(sql)
+        names = "SELECT name FROM sqlite_schema WHERE type = 'table'"
+        self.assertEqual(self.sqlite("SELECT * FROM t", names), [[(1, 1)], [("t",)]])
+        self.assertFalse(os.path.exists(f"{self.path}-journal"))
+        database.execute("COMMIT")
+        self.assertEqual(self.sqlite(names), [[("t",), ("u",)]])
+        self.assert_file(database, [self.everything, "SELECT * FROM u"])
+
+    def test_close_discards_the_transaction(self):
+        database = self.file_database(self.setup)
+        database.execute("BEGIN"); database.execute("DELETE FROM t"); database.close()
+        self.assertEqual(self.sqlite("SELECT * FROM t"), [[(1, 1)]])
+
+    def test_interrupted_statement_is_undone(self):
+        text = "y" * 5000
+        for sql in [
+            f"INSERT INTO t VALUES (100, '{text}'), (101, '{text}')", f"UPDATE t SET b = '{text}' WHERE a < 6",
+            "DELETE FROM t WHERE a > 3", "CREATE TABLE u(a)", "DROP TABLE t",
+        ]:
+            for writes in itertools.count():
+                if os.path.exists(self.path): os.remove(self.path)
+                rows = ", ".join(f"({number}, '{'x' * 900}')" for number in range(12))
+                database = self.file_database(["CREATE TABLE t(a, b)", "BEGIN", f"INSERT INTO t VALUES {rows}"])
+                before = database.execute(self.everything), database.pager.size, dict(database.pager.dirty)
+                put, allowed = database.pager.put, iter(range(writes))
+
+                def interrupted(number, page, put=put, allowed=allowed):
+                    if next(allowed, None) is None: raise KeyboardInterrupt
+                    put(number, page)
+
+                with patch.object(database.pager, "put", interrupted):
+                    try: database.execute(sql)
+                    except KeyboardInterrupt: pass
+                    else: database.close(); break
+                with self.subTest(sql=sql, writes=writes):
+                    self.assertTrue(database.in_transaction)
+                    after = database.execute(self.everything), database.pager.size, database.pager.dirty
+                    self.assertEqual(after, before)
+                    database.execute("COMMIT")
+                    self.assert_file(database, [self.everything])
+                database.close()
+            self.assertGreater(writes, 0)
+
+    def test_interrupted_undo_ends_the_transaction(self):
+        database = self.file_database(self.setup)
+        database.execute("BEGIN"); database.execute("INSERT INTO t VALUES (2, 2)")
+        with patch.object(database.pager, "undo_statement", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            database.execute("INSERT INTO t VALUES (1, 1)")
+        self.assertFalse(database.in_transaction)
+        self.assert_file(database, [self.everything])
+        self.assertEqual(database.execute("SELECT * FROM t"), [(1, 1)])
+
+    def test_outside_change_ends_the_transaction(self):
+        for changes, sql in [
+            ((), "SELECT * FROM t"), ((), "INSERT INTO t VALUES (3, 3)"), (("INSERT INTO t VALUES (2, 2)",), "SELECT * FROM t"),
+            (("INSERT INTO t VALUES (2, 2)",), "COMMIT"), (("CREATE TABLE u(a)",), "BEGIN"),
+        ]:
+            if os.path.exists(self.path): os.remove(self.path)
+            database = self.file_database(self.setup)
+            for statement in ["BEGIN", *changes]: database.execute(statement)
+            self.sqlite("INSERT INTO t VALUES (9, 9)")
+            with self.subTest(changes=changes, sql=sql):
+                with self.assertRaisesRegex(SQLError, "database is locked"): database.execute(sql)
+                self.assertFalse(database.in_transaction)
+                self.assertEqual(database.execute("SELECT * FROM t"), [(1, 1), (9, 9)])
+                self.assert_file(database, [self.everything])
+            database.close()
+
+    def test_outside_change_allows_ending_without_writes(self):
+        for changes, sql in [((), "COMMIT"), ((), "ROLLBACK"), (("DELETE FROM t",), "ROLLBACK")]:
+            if os.path.exists(self.path): os.remove(self.path)
+            database = self.file_database(self.setup)
+            for statement in ["BEGIN", *changes]: database.execute(statement)
+            self.sqlite("INSERT INTO t VALUES (9, 9)")
+            with self.subTest(changes=changes, sql=sql):
+                database.execute(sql)
+                self.assertEqual(database.execute("SELECT * FROM t"), [(1, 1), (9, 9)])
+            database.close()
+
+    def test_hot_journal_ends_the_transaction(self):
+        database = self.file_database(self.setup)
+        database.execute("BEGIN")
+        self.sqlite("INSERT INTO t VALUES (9, 9)")
+        with open(f"{self.path}-journal", "wb") as file: file.write(JOURNAL_MAGIC)
+        with self.assertRaisesRegex(SQLError, "database is locked"): database.execute("SELECT * FROM t")
+        self.assertFalse(database.in_transaction)
 
 
 class DropTableTest(DatabaseTestCase):

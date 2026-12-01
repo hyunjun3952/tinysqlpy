@@ -162,4 +162,13 @@ class Select:  # single-table select statement
     limit: Expr | None = None
     offset: Expr | None = None
 
-type Stmt = CreateTable | DropTable | Insert | Update | Delete | Select
+@dataclass
+class Begin: pass
+
+@dataclass
+class Commit: pass  # commit or end
+
+@dataclass
+class Rollback: pass
+
+type Stmt = CreateTable | DropTable | Insert | Update | Delete | Select | Begin | Commit | Rollback

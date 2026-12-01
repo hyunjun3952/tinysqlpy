@@ -121,6 +121,8 @@ class Pager:
         self.counter = b""
         self.cache: OrderedDict[int, bytes] = OrderedDict()
         self.dirty: dict[int, bytes] = {}
+        self.undo: dict[int, bytes | None] = {}
+        self.mark = 0
 
     def open(self) -> None:
         if self.path is None: return
@@ -187,7 +189,12 @@ class Pager:
         while len(self.cache) > CACHE_PAGES: self.cache.popitem(last=False)
 
     def write(self, number: int, page: bytes) -> None:
-        if page != self.read(number): self.dirty[number] = page
+        if page != self.read(number): self.put(number, page)
+
+    def put(self, number: int, page: bytes) -> None:
+        if self.file is not None and not self.file.writable(): raise read_only()
+        self.undo.setdefault(number, self.dirty.get(number))
+        self.dirty[number] = page
 
     def header(self, offset: int) -> int: return int.from_bytes(self.read(1)[offset:offset + 4])
 
@@ -199,8 +206,8 @@ class Pager:
     def append(self) -> int:
         self.size += 1
         if self.size == PENDING_BYTE // self.page_size + 1:
-            self.dirty[self.size] = bytes(self.page_size); self.size += 1
-        self.dirty[self.size] = new_header(self.page_size) if self.size == 1 else bytes(self.page_size)
+            self.put(self.size, bytes(self.page_size)); self.size += 1
+        self.put(self.size, new_header(self.page_size) if self.size == 1 else bytes(self.page_size))
         return self.size
 
     def trunk(self, number: int) -> tuple[int, int, bytearray]:
@@ -227,7 +234,7 @@ class Pager:
         if not self.size or not (head := self.header(FREE_HEAD)): return self.append()
         if not 2 <= (number := self.pop_free(head)) <= self.size: raise malformed()
         self.set_header(FREE_COUNT, self.header(FREE_COUNT) - 1)
-        self.dirty[number] = bytes(self.page_size)
+        self.put(number, bytes(self.page_size))
         return number
 
     def free(self, number: int) -> None:
@@ -258,7 +265,6 @@ class Pager:
         return number, page
 
     def save(self, file: IO[bytes]) -> None:
-        if not file.writable(): raise read_only()
         journal = f"{self.path}-journal"
         originals = [self.original(file, number) for number in sorted(self.dirty) if number <= self.committed]
         write_journal(journal, originals, self.committed, self.page_size)
@@ -266,6 +272,15 @@ class Pager:
             file.seek((number - 1) * self.page_size); file.write(page)
         sync(file)
         discard_journal(journal)
+
+    def start_statement(self) -> None: self.undo.clear(); self.mark = self.size
+
+    def undo_statement(self) -> bool:
+        for number, page in self.undo.items():
+            if page is None: self.dirty.pop(number, None)
+            else: self.dirty[number] = page
+        self.size = self.mark
+        return bool(self.undo)
 
     def rollback(self) -> bool:
         changed = bool(self.dirty)
