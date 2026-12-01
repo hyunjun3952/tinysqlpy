@@ -16,6 +16,7 @@ type Record = tuple[Value, ...]
 
 MIN_INT, MAX_INT = -(1 << 63), (1 << 63) - 1
 NUMBER_PREFIX = re.compile(r"[ \t\n\v\f\r]*([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)")
+NUMBER_TEXT = re.compile(NUMBER_PREFIX.pattern + r"[ \t\n\v\f\r]*")
 INTEGER_PREFIX = re.compile(r"[ \t\n\v\f\r]*([+-]?[0-9]+)")
 COMPARISONS: dict[K | T, Callable[[Any, Any], Any]] = {
     T.EQ: operator.eq, T.NE: operator.ne, T.LT: operator.lt, T.LTE: operator.le, T.GT: operator.gt, T.GTE: operator.ge,
@@ -154,12 +155,11 @@ def column_affinity(type_name: str | None) -> Affinity:
 def apply_affinity(value: Value, affinity: Affinity) -> Value:
     if value is None or isinstance(value, bytes) or affinity is Affinity.BLOB: return value
     if affinity is Affinity.TEXT: return as_text(value)
-    if isinstance(value, str):
-        if not (match := NUMBER_PREFIX.match(value)) or value[match.end():].strip(" \t\n\v\f\r"): return value
-        value = to_number(value)
-    if affinity is Affinity.REAL: return float(value)
-    if isinstance(value, float) and MIN_INT < value < MAX_INT and value.is_integer(): return int(value)
-    return value
+    if isinstance(value, str) and not NUMBER_TEXT.fullmatch(value): return value
+    number = to_number(value)
+    if affinity is Affinity.REAL: return float(number)
+    if isinstance(number, float) and MIN_INT < number < MAX_INT and number.is_integer(): return int(number)
+    return number
 
 
 def skip_collate(node: Expr) -> Expr: return skip_collate(node.operand) if isinstance(node, Collate) else node
