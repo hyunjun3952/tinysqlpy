@@ -1,8 +1,9 @@
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from graphlib import CycleError, TopologicalSorter
 from typing import Any
 
 from .binder import bind, column_indexes, is_constant
+from .btree import BTree
 from .evaluator import (
     MAX_INT,
     Record,
@@ -16,7 +17,7 @@ from .evaluator import (
     sort_key,
     truth,
 )
-from .lexer import SQLError
+from .lexer import Lexer, SQLError
 from .nodes import (
     Affinity,
     Collate,
@@ -32,19 +33,25 @@ from .nodes import (
     ResultColumn,
     Select,
     Star,
+    Stmt,
     Unary,
     Update,
 )
+from .pager import SCHEMA_COOKIE, Pager
 from .parser import parse_stmt
+from .record import decode_record, encode_record, malformed
 from .table import ROWID_NAMES, Table
 from .tokens import TokenKind as T
 
 type Rows = list[Record]
 
 ROWID = -1
+MAX_COLUMNS = 2000
 
 
 def check_column(column: ColumnDef) -> None:
+    if key := next((key for key in column.references if len(key.columns) > 1), None):
+        raise SQLError(f"foreign key on {column.name} should reference only one column of table {key.table}")
     if column.generated is not None:
         if column.default is not None: raise SQLError("cannot use DEFAULT on a generated column")
         if column.primary_key: raise SQLError("generated columns cannot be part of the PRIMARY KEY")
@@ -196,48 +203,137 @@ def limit_rows(rows: list[Record], limit: Expr | None, offset: Expr | None) -> l
     return rows[start:start + count]
 
 
+def schema_sql(sql: str, statement: CreateTable) -> str:
+    tokens = Lexer(sql).tokenize()
+    first = tokens[5 if statement.if_not_exists else 2]
+    last = tokens[-3] if tokens[-2].kind is T.SEMICOLON else tokens[-2]
+    return f"CREATE TABLE {sql[first.start:last.end]}"
+
+
+def schema_row(payload: bytes) -> tuple[str, str, str, Value, Value]:
+    match decode_record(payload):
+        case (str(kind), str(name), str(owner), root, sql): return kind, name, owner, root, sql
+        case _: raise malformed()
+
+
+def build_table(statement: CreateTable, tree: BTree) -> Table:
+    if len(statement.columns) > MAX_COLUMNS: raise SQLError(f"too many columns on {statement.name}")
+    seen: set[str] = set()
+    for column in statement.columns:
+        if (name := fold(column.name)) in seen: raise SQLError(f"duplicate column name: {column.name}")
+        seen.add(name); check_column(column)
+    if sum(column.primary_key for column in statement.columns) > 1:
+        raise SQLError(f'table "{statement.name}" has more than one primary key')
+    if all(column.generated is not None for column in statement.columns):
+        raise SQLError("must have at least one non-generated column")
+    table = Table(statement.name, statement.columns, tree)
+    table.defaults = default_row(table)
+    table.generated = generation_order(table)
+    table.checks = [(check.label, bind(check.expr, table)) for column in statement.columns for check in column.checks]
+    return table
+
+
 class Database:
-    def __init__(self) -> None: self.tables: dict[str, Table] = {}
+    def __init__(self, path: str | None = None) -> None:
+        self.pager, self.stale = Pager(path), True
+        self.tables: dict[str, Table] = {}
+        self.unsupported: dict[str, str] = {}
+        self.other_names: dict[str, str] = {}
+        try: self.transaction(self.load)
+        except BaseException: self.close(); raise
+
+    def close(self) -> None: self.pager.close()
 
     def execute(self, sql: str) -> Rows | None:
         statement = parse_stmt(sql)
+        def action() -> Rows | None:
+            if self.stale: self.load()
+            return self.run(statement, sql)
+        return self.transaction(action)
+
+    def transaction[Result](self, action: Callable[[], Result]) -> Result:
         try:
-            match statement:
-                case CreateTable(): self.create_table(statement); return None
-                case DropTable(): self.drop_table(statement); return None
-                case Insert(): self.insert(statement); return None
-                case Update(): self.update(statement); return None
-                case Delete(): self.delete(statement); return None
-                case Select(): return self.select(statement)
-        except RecursionError: raise SQLError("expression tree is too large") from None
+            result = action(); self.pager.commit()
+        except BaseException as error:
+            if self.pager.rollback(): self.stale = True
+            match error:
+                case RecursionError(): raise SQLError("expression tree is too large") from None
+                case OSError(): raise SQLError("disk I/O error") from error
+                case _: raise
+        return result
+
+    def run(self, statement: Stmt, sql: str) -> Rows | None:
+        match statement:
+            case CreateTable(): self.create_table(statement, sql); return None
+            case DropTable(): self.drop_table(statement); return None
+            case Insert(): self.insert(statement); return None
+            case Update(): self.update(statement); return None
+            case Delete(): self.delete(statement); return None
+            case Select(): return self.select(statement)
+
+    def schema(self) -> BTree: return BTree(self.pager, 1)
+
+    def load(self) -> None:
+        self.pager.open()
+        if not self.pager.size: BTree.create(self.pager); self.pager.commit()
+        rows = [schema_row(payload) for _, payload in self.schema().scan()]
+        guarded = {fold(owner) for kind, _, owner, _, _ in rows if kind in ("index", "trigger")}
+        self.tables.clear(); self.unsupported.clear()
+        self.other_names = {fold(name): kind for kind, name, _, _, _ in rows if kind in ("index", "view")}
+        for kind, name, _, root, sql in rows:
+            if kind != "table": continue
+            key = fold(name)
+            try: table = self.load_table(root, sql)
+            except (SQLError, RecursionError) as error: self.unsupported[key] = f"unsupported table {name}: {error}"
+            else: self.tables[key] = table; table.read_only = key in guarded
+        self.stale = False
+
+    def load_table(self, root: Value, sql: Value) -> Table:
+        if not isinstance(sql, str) or not isinstance(statement := parse_stmt(sql), CreateTable): raise malformed()
+        if not isinstance(root, int) or root < 2: raise malformed()
+        return build_table(statement, BTree(self.pager, root))
 
     def table(self, name: str) -> Table:
-        if (table := self.tables.get(fold(name))) is not None: return table
-        raise SQLError(f"no such table: {name}")
+        if (table := self.tables.get(key := fold(name))) is not None: return table
+        raise SQLError(self.unsupported.get(key, f"no such table: {name}"))
 
-    def create_table(self, statement: CreateTable) -> None:
-        if (key := fold(statement.name)) in self.tables:
+    def writable(self, name: str) -> Table:
+        if not (table := self.table(name)).read_only: return table
+        raise SQLError(f"cannot modify {table.name}: indexes and triggers are not supported yet")
+
+    def create_table(self, statement: CreateTable, sql: str) -> None:
+        if (key := fold(statement.name)).startswith("sqlite_"):
+            raise SQLError(f"object name reserved for internal use: {statement.name}")
+        if (kind := self.other_names.get(key)) == "index":
+            raise SQLError(f"there is already an index named {statement.name}")
+        if kind or key in self.tables or key in self.unsupported:
             if statement.if_not_exists: return
-            raise SQLError(f"table {statement.name} already exists")
-        seen = set()
-        for column in statement.columns:
-            if (name := fold(column.name)) in seen: raise SQLError(f"duplicate column name: {column.name}")
-            seen.add(name); check_column(column)
-        if sum(column.primary_key for column in statement.columns) > 1:
-            raise SQLError(f'table "{statement.name}" has more than one primary key')
-        if all(column.generated is not None for column in statement.columns):
-            raise SQLError("must have at least one non-generated column")
-        table = Table(statement.name, statement.columns)
-        table.generated = generation_order(table)
-        table.checks = [(check.label, bind(check.expr, table)) for column in statement.columns for check in column.checks]
+            raise SQLError(f"{kind or 'table'} {statement.name} already exists")
+        table = build_table(statement, BTree(self.pager, 0))
+        table.tree = BTree.create(self.pager)
+        schema = self.schema()
+        rowid = max((rowid for rowid, _ in schema.scan()), default=0) + 1
+        row = ("table", statement.name, statement.name, table.tree.root, schema_sql(sql, statement))
+        schema.put(rowid, encode_record(row))
+        self.pager.set_header(SCHEMA_COOKIE, self.pager.header(SCHEMA_COOKIE) + 1)
         self.tables[key] = table
 
     def drop_table(self, statement: DropTable) -> None:
-        if self.tables.pop(fold(statement.name), None) is not None or statement.if_exists: return
-        raise SQLError(f"no such table: {statement.name}")
+        if (key := fold(statement.name)) not in self.tables and key not in self.unsupported:
+            if statement.if_exists: return
+            raise SQLError(f"no such table: {statement.name}")
+        table = self.writable(statement.name)
+        if key.startswith("sqlite_"): raise SQLError(f"table {table.name} may not be dropped")
+        schema = self.schema()
+        for rowid, payload in list(schema.scan()):
+            kind, name, *_ = schema_row(payload)
+            if kind == "table" and fold(name) == key: schema.delete(rowid)
+        table.tree.destroy()
+        self.pager.set_header(SCHEMA_COOKIE, self.pager.header(SCHEMA_COOKIE) + 1)
+        del self.tables[key]
 
     def insert(self, statement: Insert) -> None:
-        table = self.table(statement.table)
+        table = self.writable(statement.table)
         names = statement.columns or tuple(column.name for column in table.columns if column.generated is None)
         positions = [
             target(table, name, "INSERT into", f"table {statement.table} has no column named {name}") for name in names
@@ -247,20 +343,20 @@ class Database:
             if statement.columns: raise SQLError(f"{count} values for {len(positions)} columns")
             raise SQLError(f"table {statement.table} has {len(positions)} columns but {count} values were supplied")
         existing = dict(table.scan())
-        defaults, seen = default_row(table), unique_keys(table, existing.values())
+        seen = unique_keys(table, existing.values())
         last = max(existing, default=None)
         rows: dict[int, Record] = {}
         for exprs in bound_rows:
             given = assign(positions, exprs)
             rowid = new_rowid(given.pop(ROWID, None), last)
-            _, values = build_row(table, rowid, defaults, given)
+            _, values = build_row(table, rowid, table.defaults, given)
             if rowid in existing or rowid in rows: raise rowid_error(table)
             add_keys(table, seen, values)
             rows[rowid] = values; last = rowid if last is None else max(last, rowid)
         table.insert(rows)
 
     def update(self, statement: Update) -> None:
-        table = self.table(statement.table)
+        table = self.writable(statement.table)
         changes = {
             target(table, name, "UPDATE", f"no such column: {name}"): bind(expr, table)
             for name, expr in statement.assignments
@@ -279,7 +375,7 @@ class Database:
         table.delete(matched); table.insert(updated)
 
     def delete(self, statement: Delete) -> None:
-        table = self.table(statement.table)
+        table = self.writable(statement.table)
         where = bind_optional(statement.where, table)
         table.delete([rowid for rowid, values in table.scan() if matches(where, (rowid, *values))])
 

@@ -1,6 +1,10 @@
+import os
+import random
 import re
 import sqlite3
+import tempfile
 import unittest
+from typing import override
 
 from tinysqlpy.database import Database
 from tinysqlpy.lexer import SQLError
@@ -310,12 +314,175 @@ class GeneratedColumnTest(DatabaseTestCase):
         self.assert_error("CREATE TABLE u(a AS (b), b AS (c IN (a)), c)", "generated column loop on ")
 
 
+class FileTestCase(DatabaseTestCase):
+    @override
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = os.path.join(directory.name, "test.db")
+
+    def file_database(self, statements=()):
+        database = Database(self.path)
+        self.addCleanup(database.close)
+        for sql in statements: database.execute(sql)
+        return database
+
+    def sqlite(self, *statements):
+        connection = sqlite3.connect(self.path, isolation_level=None)
+        try: return [connection.execute(sql).fetchall() for sql in statements]
+        finally: connection.close()
+
+    def assert_file(self, database, queries):
+        self.assertEqual(self.sqlite("PRAGMA integrity_check"), [[("ok",)]])
+        for sql, expected in zip(queries, self.sqlite(*queries), strict=True):
+            with self.subTest(sql=sql):
+                self.assertEqual(typed(database.execute(sql)), typed(expected))
+
+
+class FileTest(FileTestCase):
+    statements = [
+        "CREATE TABLE t(id INTEGER PRIMARY KEY, r REAL, s TEXT COLLATE nocase DEFAULT 'd', v AS (r * 2), "
+        "w TEXT AS (v || s) STORED, b CHECK (b IS NULL OR b <> 0))",
+        "create table if not exists [other table](a, b NOT NULL DEFAULT 3);",
+        "INSERT INTO t(r, s, b) VALUES (1, 'x', x'00ff'), (2.5, NULL, -1), (NULL, 'é', 9223372036854775807)",
+        "INSERT INTO t(id, r) VALUES (-5, -0.0), (1000, 1e999)",
+        'INSERT INTO "other table"(a) VALUES (NULL), (-9223372036854775808), (\'\')',
+        "UPDATE t SET r = 7, id = 50 WHERE id = 2", 'DELETE FROM "other table" WHERE a = \'\'',
+        "CREATE TABLE gone(a)", "INSERT INTO gone VALUES (1)", "DROP TABLE gone", "CREATE TABLE last(a) -- end",
+    ]
+    queries = ["SELECT rowid, * FROM t", 'SELECT rowid, * FROM "other table"', "SELECT * FROM last"]
+
+    def test_sqlite_reads_our_file(self):
+        database = self.file_database(self.statements)
+        self.assert_file(database, self.queries)
+        reference = sqlite3.connect(":memory:")
+        self.addCleanup(reference.close)
+        for sql in self.statements: reference.execute(sql)
+        schema = "SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY name"
+        self.assertEqual(self.sqlite(schema)[0], reference.execute(schema).fetchall())
+
+    def test_reopen(self):
+        first = self.file_database(self.statements)
+        expected = [first.execute(sql) for sql in self.queries]
+        first.close()
+        database = self.file_database()
+        self.assertEqual([typed(database.execute(sql)) for sql in self.queries], [typed(rows) for rows in expected])
+        database.execute("INSERT INTO t(r) VALUES (4)")
+        self.assert_file(database, self.queries)
+
+    def test_constraints_survive_reopen(self):
+        self.file_database(["CREATE TABLE u(a TEXT PRIMARY KEY, b UNIQUE)", "INSERT INTO u VALUES ('x', 1)"]).close()
+        database = self.file_database()
+        for sql, column in [("INSERT INTO u VALUES ('x', 2)", "a"), ("INSERT INTO u VALUES ('y', 1)", "b")]:
+            with self.subTest(sql=sql), self.assertRaisesRegex(SQLError, f"UNIQUE constraint failed: u.{column}"):
+                database.execute(sql)
+
+    def test_random_changes(self):
+        self.sqlite("PRAGMA page_size=512", "VACUUM")
+        database, reference = self.file_database(["CREATE TABLE t(a, b TEXT)"]), sqlite3.connect(":memory:")
+        self.addCleanup(reference.close)
+        reference.execute("CREATE TABLE t(a, b TEXT)")
+        source = random.Random(3)
+        for step in range(600):
+            number, text = source.randrange(100), "x" * source.choice((0, 10, 200, 2000))
+            sql = source.choice((
+                f"INSERT INTO t VALUES ({number}, '{text}'), ({number + 1}, NULL)",
+                f"INSERT INTO t VALUES ({number}, '{text}')", f"UPDATE t SET b = '{text}' WHERE a = {number}",
+                f"DELETE FROM t WHERE a BETWEEN {number} AND {number + 5}",
+            ))
+            database.execute(sql); reference.execute(sql)
+            if step % 100: continue
+            database.close(); database = self.file_database()
+            everything = "SELECT rowid, * FROM t"
+            self.assertEqual(database.execute(everything), reference.execute(everything).fetchall())
+            self.assert_file(database, [everything])
+
+    def test_many_tables(self):
+        database = self.file_database([f"CREATE TABLE t{number}(a DEFAULT '{'x' * 300}')" for number in range(60)])
+        for number in range(0, 60, 2): database.execute(f"DROP TABLE t{number}")
+        database.execute("INSERT INTO t59 VALUES (1)")
+        database.close()
+        self.assert_file(self.file_database(), ["SELECT * FROM t59", "SELECT * FROM t1"])
+
+    def test_failed_statement_changes_nothing(self):
+        database = self.file_database(["CREATE TABLE t(a UNIQUE)", "INSERT INTO t VALUES (1)"])
+        with open(self.path, "rb") as file: before = file.read()
+        for sql in ["INSERT INTO t VALUES (2), (1)", "CREATE TABLE u(a CHECK (x))", "DROP TABLE nope"]:
+            with self.subTest(sql=sql), self.assertRaises(SQLError): database.execute(sql)
+        with open(self.path, "rb") as file: self.assertEqual(file.read(), before)
+
+
+class SqliteFileTest(FileTestCase):
+    def test_reads_and_changes_a_sqlite_file(self):
+        self.sqlite(
+            "PRAGMA page_size=1024", "CREATE TABLE t(id integer primary key, r REAL, s TEXT, v AS (id + r))",
+            "INSERT INTO t(r, s) VALUES (1, 'a'), (2.5, 'b'), (NULL, NULL)", "ALTER TABLE t ADD COLUMN d REAL DEFAULT 4",
+            "ALTER TABLE t ADD COLUMN e", "INSERT INTO t VALUES (9, 3, 'c', 5, x'01')",
+            f"INSERT INTO t(s) VALUES ('{'long' * 5000}')",
+        )
+        database = self.file_database()
+        queries = ["SELECT rowid, * FROM t"]
+        self.assert_file(database, queries)
+        for sql in ["UPDATE t SET r = 8 WHERE id < 3", "DELETE FROM t WHERE id = 3", "INSERT INTO t(s) VALUES ('new')"]:
+            database.execute(sql)
+        self.assert_file(database, queries)
+
+    def test_indexed_tables_are_read_only(self):
+        self.sqlite(
+            "CREATE TABLE indexed(a)", "CREATE INDEX i ON indexed(a)", "CREATE TABLE keyed(a UNIQUE)",
+            "CREATE TABLE watched(a)", "CREATE TRIGGER g AFTER INSERT ON watched BEGIN SELECT 1; END",
+            "CREATE TABLE free(a)", "INSERT INTO indexed VALUES (2), (1)", "INSERT INTO keyed VALUES (1)",
+        )
+        database = self.file_database(["INSERT INTO free VALUES (1)"])
+        for table in ("indexed", "keyed", "watched"):
+            self.assert_file(database, [f"SELECT * FROM {table}"])
+            for sql in [
+                f"INSERT INTO {table} VALUES (3)", f"UPDATE {table} SET a = 3", f"DELETE FROM {table}", f"DROP TABLE {table}",
+            ]:
+                with self.subTest(sql=sql), self.assertRaisesRegex(SQLError, f"cannot modify {table}"): database.execute(sql)
+        self.assert_file(database, ["SELECT * FROM free"])
+
+    def test_unsupported_tables(self):
+        self.sqlite(
+            "CREATE TABLE pair(a, b, PRIMARY KEY (a, b))", "CREATE TABLE bare(a PRIMARY KEY) WITHOUT ROWID",
+            "CREATE TABLE clock(a DEFAULT CURRENT_TIME)", "CREATE TABLE free(a)",
+        )
+        database = self.file_database(["INSERT INTO free VALUES (1)", "CREATE TABLE IF NOT EXISTS pair(a)"])
+        for table in ("pair", "bare", "clock"):
+            for sql in [f"SELECT * FROM {table}", f"INSERT INTO {table} VALUES (1)", f"DROP TABLE {table}"]:
+                with self.subTest(sql=sql), self.assertRaisesRegex(SQLError, f"unsupported table {table}: "):
+                    database.execute(sql)
+        with self.assertRaisesRegex(SQLError, "table pair already exists"): database.execute("CREATE TABLE pair(a)")
+        self.assertEqual(database.execute("SELECT * FROM free"), [(1,)])
+
+    def test_name_conflicts(self):
+        setup = ["CREATE TABLE t(a)", "CREATE VIEW v AS SELECT a FROM t", "CREATE INDEX i ON t(a)"]
+        self.sqlite(*setup)
+        database = self.file_database()
+        for sql in ["CREATE TABLE V(a)", "CREATE TABLE i(a)", "CREATE TABLE IF NOT EXISTS i(a)"]:
+            with self.subTest(sql=sql):
+                with self.assertRaises(sqlite3.Error) as expected: self.sqlite(sql)
+                with self.assertRaisesRegex(SQLError, f"^{re.escape(str(expected.exception))}$"): database.execute(sql)
+        self.assertIsNone(database.execute("CREATE TABLE IF NOT EXISTS v(a)"))
+
+    def test_internal_tables(self):
+        self.sqlite("CREATE TABLE t(id INTEGER PRIMARY KEY AUTOINCREMENT)")
+        database = self.file_database()
+        with self.assertRaisesRegex(SQLError, "table sqlite_sequence may not be dropped"):
+            database.execute("DROP TABLE sqlite_sequence")
+
+    def test_not_a_database(self):
+        with open(self.path, "wb") as file: file.write(b"text" * 100)
+        with self.assertRaisesRegex(SQLError, "file is not a database"): Database(self.path)
+
+
 class CreateTableTest(DatabaseTestCase):
     def test_create(self):
         for sql in [
             "CREATE TABLE u(a)", "CREATE TABLE IF NOT EXISTS t(x, x)", "CREATE TABLE u(a REFERENCES t)",
             "CREATE TABLE T(x)", "CREATE TABLE u(a, A)", "CREATE TABLE u(a DEFAULT (b), b)", "CREATE TABLE u(a DEFAULT (?))",
             'CREATE TABLE u(a DEFAULT ("zz"))', "CREATE TABLE u(a DEFAULT (-(x)))", "CREATE TABLE u(a DEFAULT (1 IS TRUE))",
+            "CREATE TABLE sqlite_x(a)", "CREATE TABLE u(a REFERENCES t(a, b))",
         ]:
             self.assert_like_sqlite(sql)
 
