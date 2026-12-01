@@ -75,6 +75,45 @@ class SelectTest(DatabaseTestCase):
             self.database(["CREATE TABLE t(a)"]).execute("SELECT x FROM t")
 
 
+class OrderByTest(DatabaseTestCase):
+    setup = [
+        "CREATE TABLE t(a, b TEXT COLLATE nocase, c)",
+        "INSERT INTO t VALUES (2, 'b', 'x'), (1, 'C', x'00'), (NULL, 'a', 5), (3, 'B', NULL), (2.5, 'd', 1.5)",
+    ]
+
+    def test_order(self):
+        for sql in [
+            "SELECT a FROM t ORDER BY a", "SELECT a FROM t ORDER BY a ASC", "SELECT a FROM t ORDER BY a DESC",
+            "SELECT a FROM t ORDER BY a NULLS FIRST", "SELECT a FROM t ORDER BY a NULLS LAST",
+            "SELECT a FROM t ORDER BY a DESC NULLS FIRST", "SELECT a FROM t ORDER BY a DESC NULLS LAST",
+            "SELECT c FROM t ORDER BY c", "SELECT a FROM t ORDER BY b, a", "SELECT a FROM t ORDER BY b, a DESC",
+            "SELECT a FROM t ORDER BY b DESC, a", "SELECT b FROM t ORDER BY b", "SELECT b FROM t ORDER BY +b",
+            "SELECT b FROM t ORDER BY b || ''", "SELECT b FROM t ORDER BY b COLLATE binary",
+            "SELECT a FROM t ORDER BY rowid DESC", "SELECT a FROM t WHERE a > 1 ORDER BY t.a", "SELECT 1 ORDER BY 1",
+        ]:
+            self.assert_like_sqlite(sql)
+
+    def test_result_columns(self):
+        for sql in [
+            "SELECT a AS b, b AS a FROM t ORDER BY a", "SELECT a AS b, b AS a FROM t ORDER BY +a",
+            'SELECT a AS n FROM t ORDER BY "N" DESC', "SELECT a AS n FROM t ORDER BY n + 0 DESC",
+            "SELECT a AS x, b AS x FROM t ORDER BY x", "SELECT b AS n FROM t ORDER BY n COLLATE binary",
+            "SELECT b, a FROM t ORDER BY 2", "SELECT *, a FROM t ORDER BY 4 DESC", "SELECT b FROM t ORDER BY +1 DESC",
+            "SELECT b FROM t ORDER BY - -1", "SELECT b FROM t ORDER BY (1) COLLATE binary", "SELECT b FROM t ORDER BY 1 + 0",
+            "SELECT b FROM t ORDER BY true", "SELECT b COLLATE binary FROM t ORDER BY 1 COLLATE nocase",
+        ]:
+            self.assert_like_sqlite(sql)
+
+    def test_errors(self):
+        for sql in [
+            "SELECT a FROM t ORDER BY x", "SELECT a FROM t ORDER BY 0", "SELECT a FROM t ORDER BY -1",
+            "SELECT a, b FROM t ORDER BY 1, 3", "SELECT a FROM t ORDER BY a, a, 2", "SELECT a FROM t ORDER BY a, a, a, 2",
+            f"SELECT a FROM t ORDER BY {'a, ' * 10}2", f"SELECT a FROM t ORDER BY {'a, ' * 20}2",
+            "SELECT a FROM t ORDER BY a COLLATE nope", "SELECT 1 ORDER BY a",
+        ]:
+            self.assert_like_sqlite(sql)
+
+
 class InsertTest(DatabaseTestCase):
     def test_insert(self):
         for sql in [

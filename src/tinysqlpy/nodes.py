@@ -137,9 +137,16 @@ class ResultColumn:  # select list expression with optional alias
     alias: str | None = None
 
 @dataclass
+class OrderTerm:
+    expr: Expr
+    descending: bool = False
+    nulls_first: bool | None = None
+
+@dataclass
 class Select:  # single-table select statement
     columns: tuple[ResultColumn | Star, ...]
     table: str | None = None
     where: Expr | None = None
+    order_by: tuple[OrderTerm, ...] = ()
 
 type Stmt = CreateTable | DropTable | Insert | Update | Delete | Select

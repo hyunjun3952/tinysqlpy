@@ -14,6 +14,7 @@ from tinysqlpy.nodes import (
     ForeignKey,
     Insert,
     Literal,
+    OrderTerm,
     Param,
     ResultColumn,
     Row,
@@ -232,6 +233,25 @@ class SelectTest(ParserTestCase):
         ]:
             with self.subTest(sql=sql):
                 self.assertEqual(parse_stmt(sql), expected)
+
+    def test_order_by(self):
+        a, one = Column(("a",)), Literal(1)
+        for text, terms in [
+            ("a", (OrderTerm(a),)), ("a asc", (OrderTerm(a),)), ("a DESC", (OrderTerm(a, True),)),
+            ("a, 1 DESC", (OrderTerm(a), OrderTerm(one, True))), ("a NULLS FIRST", (OrderTerm(a, nulls_first=True),)),
+            ("a DESC NULLS LAST", (OrderTerm(a, True, False),)), ("asc desc", (OrderTerm(Column(("asc",)), True),)),
+        ]:
+            with self.subTest(text=text):
+                self.assertEqual(parse_stmt(f"SELECT * FROM t ORDER BY {text}"), Select((Star(),), "t", order_by=terms))
+
+    def test_order_by_errors(self):
+        for sql, near in [
+            ("SELECT a ORDER a", "a"), ("SELECT a ORDER BY a ASC DESC", "DESC"), ("SELECT a ORDER BY a NULLS x", "x"),
+            ("SELECT a ORDER BY a WHERE 1", "WHERE"),
+        ]:
+            self.assert_error(sql, f'near "{near}": syntax error')
+        for sql in ["SELECT a ORDER", "SELECT a ORDER BY", "SELECT a ORDER BY a,", "SELECT a ORDER BY a NULLS"]:
+            self.assert_error(sql, "incomplete input")
 
     def test_alias(self):
         for text, alias in [

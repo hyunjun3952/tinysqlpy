@@ -1,11 +1,26 @@
 from collections.abc import Iterable
 from graphlib import CycleError, TopologicalSorter
+from typing import Any
 
 from .binder import bind, column_indexes, is_constant
-from .evaluator import MAX_INT, Record, Value, apply_affinity, collate, evaluate, fold, truth
+from .evaluator import (
+    MAX_INT,
+    Record,
+    Value,
+    apply_affinity,
+    collate,
+    comparison_collation,
+    evaluate,
+    find_collation,
+    fold,
+    sort_key,
+    truth,
+)
 from .lexer import SQLError
 from .nodes import (
     Affinity,
+    Collate,
+    Column,
     ColumnDef,
     CreateTable,
     Delete,
@@ -13,13 +28,16 @@ from .nodes import (
     Expr,
     Insert,
     Literal,
+    OrderTerm,
     ResultColumn,
     Select,
     Star,
+    Unary,
     Update,
 )
 from .parser import parse_stmt
 from .table import ROWID_NAMES, Table
+from .tokens import TokenKind as T
 
 type Rows = list[Record]
 
@@ -143,6 +161,38 @@ def bind_optional(node: Expr | None, table: Table | None, aliases: dict[str, Exp
 def matches(where: Expr | None, row: Record) -> bool: return where is None or truth(evaluate(where, row)) is True
 
 
+def column_number(node: Expr) -> int | None:
+    match node:
+        case Literal(int() as number): return number
+        case Unary(T.PLUS, operand): return column_number(operand)
+        case Unary(T.MINUS, operand): return None if (number := column_number(operand)) is None else -number
+        case _: return None
+
+
+def ordinal(number: int) -> str:
+    if number % 100 in (11, 12, 13): return f"{number}th"
+    return f"{number}{ {1: 'st', 2: 'nd', 3: 'rd'}.get(number % 10, 'th') }"
+
+
+def bind_order(node: Expr, term: int, table: Table | None, results: list[Expr], aliases: dict[str, Expr]) -> Expr:
+    match node:
+        case Collate(operand, name): return Collate(bind_order(operand, term, table, results, aliases), find_collation(name))
+        case Column((name,)) if alias := aliases.get(fold(name)): return alias
+        case _: pass
+    if (number := column_number(node)) is None: return bind(node, table, aliases)
+    if 1 <= number <= len(results): return results[number - 1]
+    raise SQLError(f"{ordinal(term)} ORDER BY term out of range - should be between 1 and {len(results)}")
+
+
+def sort_rows(rows: list[Record], term: OrderTerm, expr: Expr) -> None:
+    collation = comparison_collation(expr, Literal(None))
+    nulls_high = term.nulls_first is not None and term.nulls_first == term.descending
+    def key(row: Record) -> tuple[bool, Any]:
+        value = evaluate(expr, row)
+        return (value is None) == nulls_high, sort_key(collate(value, collation))
+    rows.sort(key=key, reverse=term.descending)
+
+
 class Database:
     def __init__(self) -> None: self.tables: dict[str, Table] = {}
 
@@ -242,5 +292,11 @@ class Database:
                     results.append(bound := bind(expr, table))
                     if alias is not None: aliases.setdefault(fold(alias), bound)
         where = bind_optional(statement.where, table, aliases)
+        order = [
+            (term, bind_order(term.expr, number, table, results, aliases))
+            for number, term in enumerate(statement.order_by, 1)
+        ]
         source = [()] if table is None else ((rowid, *values) for rowid, values in table.scan())
-        return [tuple(evaluate(result, row) for result in results) for row in source if matches(where, row)]
+        rows: list[Record] = [row for row in source if matches(where, row)]
+        for term, expr in reversed(order): sort_rows(rows, term, expr)
+        return [tuple(evaluate(result, row) for result in results) for row in rows]

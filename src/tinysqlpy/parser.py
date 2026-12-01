@@ -20,6 +20,7 @@ from .nodes import (
     Insert,
     Like,
     Literal,
+    OrderTerm,
     Param,
     ResultColumn,
     Row,
@@ -199,7 +200,20 @@ class Parser:
         self.expect(K.SELECT)
         columns = self.comma_list(self.result_column)
         table = self.name() if self.accept(K.FROM) else None
-        return Select(columns, table, self.where())
+        return Select(columns, table, self.where(), self.order_by())
+
+    def order_by(self) -> tuple[OrderTerm, ...]:
+        if not self.accept(K.ORDER): return ()
+        self.expect(K.BY)
+        return self.comma_list(self.order_term)
+
+    def order_term(self) -> OrderTerm:
+        node = self.expr()
+        if not (descending := self.accept(K.DESC) is not None): self.accept(K.ASC)
+        if not self.accept(K.NULLS): return OrderTerm(node, descending)
+        if self.accept(K.FIRST): return OrderTerm(node, descending, True)
+        self.expect(K.LAST)
+        return OrderTerm(node, descending, False)
 
     def update(self) -> Update:
         self.expect(K.UPDATE)
