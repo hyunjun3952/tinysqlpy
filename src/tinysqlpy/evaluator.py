@@ -30,8 +30,8 @@ def wrap(number: int) -> int: return (number - MIN_INT) % (1 << 64) + MIN_INT
 
 
 def parse_int(raw: str) -> int:
-    if len(digits := raw.lstrip("+-").lstrip("0")) > 19: magnitude = 1 << 64
-    else: magnitude = int(digits or "0")
+    digits = raw.lstrip("+-").lstrip("0")
+    magnitude = 1 << 64 if len(digits) > 19 else int(digits or "0")
     return -magnitude if raw.startswith("-") else magnitude
 
 
