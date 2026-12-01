@@ -7,9 +7,9 @@ from typing import override
 
 from tinysqlpy.btree import BTree, Node
 from tinysqlpy.errors import SQLError
-from tinysqlpy.evaluator import MAX_INT, MIN_INT
 from tinysqlpy.pager import FREE_COUNT, Pager
 from tinysqlpy.record import decode_record, encode_record
+from tinysqlpy.values import MAX_INT, MIN_INT
 
 ROOT = 2
 
