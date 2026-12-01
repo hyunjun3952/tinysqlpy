@@ -1,6 +1,7 @@
 import os
 import struct
 from collections.abc import Iterator
+from contextlib import suppress
 from typing import IO
 
 from .lexer import SQLError
@@ -127,7 +128,8 @@ class Pager:
         self.size = self.committed = size
 
     def close(self) -> None:
-        if self.file is not None: self.file.close()
+        if self.file is None: return
+        with suppress(OSError): self.file.close()
 
     def read(self, number: int) -> bytes:
         if not 1 <= number <= self.size: raise malformed()
