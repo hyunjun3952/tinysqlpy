@@ -188,10 +188,10 @@ class BTree:
         key, value = parent.entries[index]
         return (number := int.from_bytes(value)), self.load(number, key, depth)
 
-    def balance(self, parent: Node, index: int, node: Node, depth: int) -> None:
+    def balance(self, parent: Node, index: int, node: Node, depth: int) -> bool:
         number = int.from_bytes(parent.entries[index][1])
         underfull = used(node) < self.pager.usable // 4 or len(node.entries) < (1 if node.leaf else 2)
-        if self.fits(number, node) and not underfull: self.store(number, node); return
+        if self.fits(number, node) and not underfull: return False
         first, numbers = index, [number]
         if len(parent.entries) > 1:
             other = index - 1 if index else 1
@@ -202,22 +202,24 @@ class BTree:
             numbers = [sibling_number, number] if other < index else [number, sibling_number]
         end = first + len(numbers)
         parent.entries[first:end] = self.spread(node, numbers, parent.entries[end - 1][0])
+        return True
 
-    def change(self, node: Node, rowid: int, payload: bytes | None, depth: int) -> None:
+    def change(self, node: Node, rowid: int, payload: bytes | None, depth: int) -> bool:
         index = search(node, rowid)
         if not node.leaf:
-            _, child = self.child(node, index, depth + 1)
-            self.change(child, rowid, payload, depth + 1)
-            self.balance(node, index, child, depth + 1)
-            return
+            number, child = self.child(node, index, depth + 1)
+            changed = self.change(child, rowid, payload, depth + 1)
+            if self.balance(node, index, child, depth + 1): return True
+            if changed: self.store(number, child)
+            return False
         found = index < len(node.entries) and node.entries[index][0] == rowid
         if found: self.free_overflow(node.entries[index][1])
         node.entries[index:index + found] = [] if payload is None else [(rowid, self.make_cell(rowid, payload))]
+        return True
 
     def change_root(self, rowid: int, payload: bytes | None) -> None:
         root = self.load(self.root, MAX_INT, 0)
-        self.change(root, rowid, payload, 0)
-        self.store_root(root)
+        if self.change(root, rowid, payload, 0) or len(root.entries) == 1: self.store_root(root)
 
     def store_root(self, node: Node) -> None:
         if not node.leaf and len(node.entries) == 1:

@@ -143,6 +143,15 @@ class NewTreeTest(BTreeTestCase):
         self.change(tree, expected, 1, None)
         self.assertEqual((self.rows(tree), pager.header(FREE_COUNT)), ({}, 1))
 
+    def test_single_child_moves_back_to_the_first_page(self):
+        pager = Pager()
+        tree = BTree.create(pager)
+        expected: Blobs = {}
+        for rowid in range(10): self.change(tree, expected, rowid, bytes(398))
+        self.assertEqual((self.rows(tree), pager.header(FREE_COUNT)), (expected, 0))
+        self.change(tree, expected, 0, None)
+        self.assertEqual((self.rows(tree), pager.header(FREE_COUNT)), (expected, 1))
+
 
 class SharedPageTest(unittest.TestCase):
     def test_child_reached_twice(self):
