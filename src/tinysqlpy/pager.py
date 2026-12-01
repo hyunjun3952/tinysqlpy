@@ -1,5 +1,6 @@
 import os
 import struct
+from collections import OrderedDict
 from collections.abc import Iterator
 from contextlib import suppress
 from typing import IO
@@ -12,6 +13,7 @@ JOURNAL_MAGIC = bytes.fromhex("d9d505f920a163d7")
 PAGE_SIZE = 4096
 SECTOR_SIZE = 512
 PENDING_BYTE = 1 << 30
+CACHE_PAGES = 2000
 FREE_HEAD, FREE_COUNT, SCHEMA_COOKIE = 32, 36, 40
 
 
@@ -102,7 +104,7 @@ class Pager:
         self.page_size = self.usable = PAGE_SIZE
         self.size = self.committed = 0
         self.counter = b""
-        self.cache: dict[int, bytes] = {}
+        self.cache: OrderedDict[int, bytes] = OrderedDict()
         self.dirty: dict[int, bytes] = {}
 
     def open(self) -> None:
@@ -158,7 +160,12 @@ class Pager:
         self.file.seek((number - 1) * self.page_size)
         if len(page := self.file.read(self.page_size)) != self.page_size: raise malformed()
         self.cache[number] = page
+        self.trim()
         return page
+
+    def trim(self) -> None:
+        if self.file is None: return
+        while len(self.cache) > CACHE_PAGES: self.cache.popitem(last=False)
 
     def write(self, number: int, page: bytes) -> None:
         if page != self.read(number): self.dirty[number] = page
@@ -224,6 +231,7 @@ class Pager:
         self.cache.update(self.dirty)
         self.committed, self.counter = self.size, self.cache[1][24:28]
         self.dirty.clear()
+        self.trim()
 
     def original(self, file: IO[bytes], number: int) -> tuple[int, bytes]:
         file.seek((number - 1) * self.page_size)
