@@ -223,9 +223,9 @@ class BTree:
         index = search(node, rowid)
         if not node.leaf:
             number, child = self.child(node, index, depth + 1)
-            changed = self.change(child, rowid, payload, depth + 1)
+            if not self.change(child, rowid, payload, depth + 1): return False
             if self.balance(node, index, child, depth + 1): return True
-            if changed: self.store(number, child)
+            self.store(number, child)
             return False
         found = index < len(node.entries) and node.entries[index][0] == rowid
         if found: self.free_overflow(node.entries[index][1])
