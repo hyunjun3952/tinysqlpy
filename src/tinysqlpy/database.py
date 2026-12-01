@@ -36,12 +36,12 @@ def generation_order(table: Table) -> list[tuple[int, Expr]]:
 
 
 def target(table: Table, table_name: str, name: str) -> int:
-    if (position := table.position(name)) is not None:
-        if (column := table.columns[position]).generated is not None:
-            raise SQLError(f'cannot INSERT into generated column "{column.name}"')
-        return ROWID if position == table.rowid_column else position
-    if fold(name) in ROWID_NAMES: return ROWID
-    raise SQLError(f"table {table_name} has no column named {name}")
+    if (position := table.position(name)) is None:
+        if fold(name) in ROWID_NAMES: return ROWID
+        raise SQLError(f"table {table_name} has no column named {name}")
+    if (column := table.columns[position]).generated is not None:
+        raise SQLError(f'cannot INSERT into generated column "{column.name}"')
+    return ROWID if position == table.rowid_column else position
 
 
 def assign(positions: list[int], exprs: list[Expr]) -> dict[int, Expr]:
