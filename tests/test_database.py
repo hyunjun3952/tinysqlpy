@@ -174,6 +174,11 @@ class InsertTest(DatabaseTestCase):
         database = self.database(["CREATE TABLE t(a)", "INSERT INTO t(rowid) VALUES (9223372036854775807)"])
         with self.assertRaisesRegex(SQLError, "database or disk is full"): database.execute("INSERT INTO t VALUES (1)")
 
+    def test_defaults_take_the_column_affinity(self):
+        database = self.database(["CREATE TABLE u(a TEXT DEFAULT 1, b INT DEFAULT '2', c)"])
+        database.execute("INSERT INTO u(c) VALUES (0), (1)")
+        self.assertEqual(typed(database.execute("SELECT * FROM u")), typed([("1", 2, 0), ("1", 2, 1)]))
+
     def test_unsupported(self):
         self.assert_error("INSERT INTO t VALUES (?, 1)", "unsupported expression: Param")
 

@@ -95,17 +95,14 @@ def new_rowid(expr: Expr | None, last: int | None) -> int:
     return 1 if last is None else last + 1
 
 
-def build_row(table: Table, rowid: int, given: dict[int, Expr]) -> Record:
-    values: list[Value] = []
-    for position, column in enumerate(table.columns):
-        if position == table.rowid_column: values.append(rowid); continue
-        if column.generated is not None: values.append(None); continue
-        expr = given.get(position) or bind(column.default or Literal(None), None)
-        values.append(apply_affinity(evaluate(expr), table.affinities[position]))
-    return finish_row(table, rowid, values)
+def default_row(table: Table) -> Record:
+    return tuple(
+        apply_affinity(evaluate(bind(column.default or Literal(None), None)), affinity)
+        for column, affinity in zip(table.columns, table.affinities, strict=True)
+    )
 
 
-def change_row(table: Table, rowid: int, old: Record, changes: dict[int, Expr]) -> tuple[int, Record]:
+def build_row(table: Table, rowid: int, old: Record, changes: dict[int, Expr]) -> tuple[int, Record]:
     row = (rowid, *old)
     new = {position: evaluate(expr, row) for position, expr in changes.items()}
     if ROWID in new: rowid = require_integer(new[ROWID])
@@ -250,13 +247,13 @@ class Database:
             if statement.columns: raise SQLError(f"{count} values for {len(positions)} columns")
             raise SQLError(f"table {statement.table} has {len(positions)} columns but {count} values were supplied")
         existing = dict(table.scan())
-        seen = unique_keys(table, existing.values())
+        defaults, seen = default_row(table), unique_keys(table, existing.values())
         last = max(existing, default=None)
         rows: dict[int, Record] = {}
         for exprs in bound_rows:
             given = assign(positions, exprs)
-            rowid = new_rowid(given.get(ROWID), last)
-            values = build_row(table, rowid, given)
+            rowid = new_rowid(given.pop(ROWID, None), last)
+            _, values = build_row(table, rowid, defaults, given)
             if rowid in existing or rowid in rows: raise rowid_error(table)
             add_keys(table, seen, values)
             rows[rowid] = values; last = rowid if last is None else max(last, rowid)
@@ -274,7 +271,7 @@ class Database:
         rowids, seen = set(rows), unique_keys(table, rows.values())
         updated: dict[int, Record] = {}
         for rowid, old in matched.items():
-            new_id, values = change_row(table, rowid, old, changes)
+            new_id, values = build_row(table, rowid, old, changes)
             rowids.remove(rowid); remove_keys(table, seen, old)
             if new_id in rowids: raise rowid_error(table)
             add_keys(table, seen, values)
