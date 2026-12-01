@@ -139,6 +139,7 @@ class NewTreeTest(BTreeTestCase):
 class SharedPageTest(unittest.TestCase):
     def test_child_reached_twice(self):
         pager = Pager()
+        BTree.create(pager)
         tree, leaf = BTree.create(pager), BTree.create(pager)
         child = leaf.root.to_bytes(4)
         tree.store(tree.root, Node(False, [(1, child), (MAX_INT, child)]))
