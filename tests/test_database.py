@@ -1,3 +1,4 @@
+import contextlib
 import os
 import random
 import re
@@ -428,6 +429,25 @@ class FileTest(FileTestCase):
                 with self.subTest(path=path, sql=sql), self.assertRaisesRegex(SQLError, "cannot operate on a closed database"):
                     database.execute(sql)
         self.assertEqual(self.sqlite("SELECT * FROM t"), [[]])
+
+    def test_reload_after_a_directory_change(self):
+        directory = os.path.dirname(self.path)
+        other = os.path.join(directory, "other")
+        os.mkdir(other)
+        with contextlib.chdir(directory): database = Database(os.path.basename(self.path))
+        self.addCleanup(database.close)
+        database.execute("CREATE TABLE t(a)")
+        with contextlib.chdir(other):
+            database.stale = True
+            self.assertEqual(database.execute("SELECT * FROM t"), [])
+        self.assertEqual(os.listdir(other), [])
+
+    def test_reload_does_not_create_a_missing_file(self):
+        database = self.file_database(["CREATE TABLE t(a)"])
+        database.pager.close(); os.remove(self.path)
+        database.stale = True
+        with self.assertRaisesRegex(SQLError, "unable to open database file"): database.execute("SELECT * FROM t")
+        self.assertFalse(os.path.exists(self.path))
 
     def test_failed_statement_changes_nothing(self):
         database = self.file_database(["CREATE TABLE t(a UNIQUE)", "INSERT INTO t VALUES (1)"])
