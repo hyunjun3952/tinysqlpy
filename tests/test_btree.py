@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from typing import override
 
-from tinysqlpy.btree import BTree
+from tinysqlpy.btree import BTree, Node
 from tinysqlpy.evaluator import MAX_INT, MIN_INT
 from tinysqlpy.lexer import SQLError
 from tinysqlpy.pager import FREE_COUNT, Pager
@@ -134,6 +134,25 @@ class NewTreeTest(BTreeTestCase):
         self.assertEqual(self.rows(tree), expected)
         self.change(tree, expected, 1, None)
         self.assertEqual((self.rows(tree), pager.header(FREE_COUNT)), ({}, 1))
+
+
+class SharedPageTest(unittest.TestCase):
+    def test_child_reached_twice(self):
+        pager = Pager()
+        tree, leaf = BTree.create(pager), BTree.create(pager)
+        child = leaf.root.to_bytes(4)
+        tree.store(tree.root, Node(False, [(1, child), (MAX_INT, child)]))
+        for name, action in [("scan", lambda: list(tree.scan())), ("destroy", tree.destroy)]:
+            with self.subTest(name=name), self.assertRaisesRegex(SQLError, "malformed"): action()
+
+    def test_overflow_page_reached_twice(self):
+        pager = Pager()
+        BTree.create(pager)
+        tree = BTree.create(pager)
+        first = tree.make_cell(1, bytes(10_000))
+        second = first[:2] + b"\x02" + first[3:]
+        tree.store(tree.root, Node(True, [(1, first), (2, second)]))
+        with self.assertRaisesRegex(SQLError, "malformed"): tree.destroy()
 
 
 class SqliteFileTest(BTreeTestCase):
