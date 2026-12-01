@@ -28,9 +28,9 @@ Ruff is not a project dependency, so `uv run ruff` relies on a `ruff` found on `
 
 ## Architecture
 
-A SQLite tokenizer and expression parser in Python (3.12+, no runtime dependencies), modeled on the `minisqlite-sql` crate linked at the top of `kw.py` and `tk.py`. Lexing and parsing behavior follows SQLite.
+A SQLite tokenizer and expression parser in Python (3.12+, no runtime dependencies), modeled on the `minisqlite-sql` crate linked at the top of `keywords.py` and `tokens.py`. Lexing and parsing behavior follows SQLite.
 
-`Lexer(sql).tokenize()` in `lx.py` returns a list of `Token` (`tk.py`) that always ends with `EOF`. Whitespace and comments are dropped. Identifier-like words are classified through `lookup()` in `kw.py`, which also defines which keywords are reserved or join keywords.
+`Lexer(sql).tokenize()` in `lexer.py` returns a list of `Token` (`tokens.py`) that always ends with `EOF`. Whitespace and comments are dropped. Identifier-like words are classified through `lookup()` in `keywords.py`, which also defines which keywords are reserved or join keywords.
 
 `start` and `end` on a `Token` index into the source string, and `token.text(src)` returns the raw slice. `value` holds the decoded form, and its type depends on `kind`:
 
@@ -48,7 +48,7 @@ Lexing and parsing errors are raised as `SQLError` (a `ValueError` subclass) wit
 
 Operators are matched longest first from the `OPERATORS` table (up to 3 characters), so a new operator needs a `TokenKind` member and a table entry.
 
-`parse_expr(text)` in `ps.py` parses a single expression into the AST dataclasses of `nd.py`, where `Expr` is their union. It uses precedence climbing driven by the `LEVELS` table, so a new binary operator also needs an entry there. Negated predicates such as `NOT IN` and `IS NOT` are wrapped in `Unary(K.NOT, ...)`. Not supported yet: function calls, `CAST`, `CASE`, `EXISTS`, `RAISE`, subqueries, row values, `x IN table`, `'t'.col` and statements.
+`parse_expr(text)` in `parser.py` parses a single expression into the AST dataclasses of `nodes.py`, where `Expr` is their union. It uses precedence climbing driven by the `LEVELS` table, so a new binary operator also needs an entry there. Negated predicates such as `NOT IN` and `IS NOT` are wrapped in `Unary(K.NOT, ...)`. Not supported yet: function calls, `CAST`, `CASE`, `EXISTS`, `RAISE`, subqueries, row values, `x IN table`, `'t'.col` and statements.
 
 ## Style
 

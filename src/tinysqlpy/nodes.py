@@ -1,8 +1,8 @@
 from dataclasses import dataclass
 
-from .kw import Keyword as K
-from .tk import QuoteKind
-from .tk import TokenKind as T
+from .keywords import Keyword as K
+from .tokens import QuoteKind
+from .tokens import TokenKind as T
 
 type Expr = Literal | Param | Column | Unary | Binary | Collate | Between | In | Like
 

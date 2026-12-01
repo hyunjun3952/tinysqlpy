@@ -1,7 +1,7 @@
 import re
 
-from .kw import lookup
-from .tk import QuoteKind, Token, TokenKind
+from .keywords import lookup
+from .tokens import QuoteKind, Token, TokenKind
 
 NUMBER_PATTERN = re.compile(r"0[xX][0-9a-fA-F]+|(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 HEX_DIGITS_PATTERN = re.compile(r"[0-9a-fA-F]*")

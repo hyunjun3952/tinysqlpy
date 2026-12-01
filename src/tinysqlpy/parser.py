@@ -1,9 +1,9 @@
-from .kw import Keyword as K
-from .kw import can_be_identifier
-from .lx import MAX_PARAM_NUMBER, Lexer, SQLError
-from .nd import Between, Binary, Collate, Column, In, Like, Literal, Param, Unary
-from .tk import Token
-from .tk import TokenKind as T
+from .keywords import Keyword as K
+from .keywords import can_be_identifier
+from .lexer import MAX_PARAM_NUMBER, Lexer, SQLError
+from .nodes import Between, Binary, Collate, Column, In, Like, Literal, Param, Unary
+from .tokens import Token
+from .tokens import TokenKind as T
 
 AND_LEVEL, NOT_LEVEL, PREDICATE_LEVEL, UNARY_LEVEL = 2, 3, 4, 11
 PREDICATES = {K.NOT, K.IS, K.IN, K.LIKE, K.GLOB, K.REGEXP, K.MATCH, K.BETWEEN, K.ISNULL, K.NOTNULL}

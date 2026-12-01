@@ -1,10 +1,10 @@
 import re
 import unittest
 
-from tinysqlpy.kw import Keyword
-from tinysqlpy.lx import Lexer, SQLError
-from tinysqlpy.tk import QuoteKind, Token
-from tinysqlpy.tk import TokenKind as T
+from tinysqlpy.keywords import Keyword
+from tinysqlpy.lexer import Lexer, SQLError
+from tinysqlpy.tokens import QuoteKind, Token
+from tinysqlpy.tokens import TokenKind as T
 
 
 class LexerTestCase(unittest.TestCase):

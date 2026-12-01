@@ -1,6 +1,6 @@
 import unittest
 
-from tinysqlpy.kw import Keyword, as_str, can_be_identifier, is_join_keyword, is_reserved, lookup
+from tinysqlpy.keywords import Keyword, as_str, can_be_identifier, is_join_keyword, is_reserved, lookup
 
 
 class LookupTest(unittest.TestCase):
