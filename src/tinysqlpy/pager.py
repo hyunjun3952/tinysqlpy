@@ -97,6 +97,7 @@ class Pager:
         self.create = True
         self.page_size = self.usable = PAGE_SIZE
         self.size = self.committed = 0
+        self.counter = b""
         self.cache: dict[int, bytes] = {}
         self.dirty: dict[int, bytes] = {}
 
@@ -107,6 +108,7 @@ class Pager:
         self.cache.clear()
         self.page_size = self.usable = PAGE_SIZE
         self.size = self.committed = 0
+        self.counter = b""
         try:
             recover(f"{self.path}-journal", self.file)
             if not (length := self.file.seek(0, os.SEEK_END)): return
@@ -130,6 +132,14 @@ class Pager:
         if size > length // page_size: raise malformed()
         self.page_size, self.usable = page_size, page_size - reserved
         self.size = self.committed = size
+        self.counter = header[24:28]
+
+    def modified(self) -> bool:
+        if self.path is None: return False
+        with open(self.path, "rb") as file: file.seek(24); counter = file.read(4)
+        if counter == self.counter: return False
+        if os.path.exists(f"{self.path}-journal"): raise SQLError("database is locked")
+        return True
 
     def close(self) -> None:
         if self.file is None: return
@@ -206,7 +216,7 @@ class Pager:
         self.stamp()
         if self.file is not None: self.save(self.file)
         self.cache.update(self.dirty)
-        self.committed = self.size
+        self.committed, self.counter = self.size, self.cache[1][24:28]
         self.dirty.clear()
 
     def original(self, file: IO[bytes], number: int) -> tuple[int, bytes]:

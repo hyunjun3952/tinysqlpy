@@ -254,7 +254,7 @@ class Database:
         if self.closed: raise SQLError("cannot operate on a closed database")
         statement = parse_stmt(sql)
         def action() -> Rows | None:
-            if self.stale: self.load()
+            if self.stale or self.pager.modified(): self.load()
             return self.run(statement, sql)
         return self.transaction(action)
 
@@ -281,6 +281,7 @@ class Database:
     def schema(self) -> BTree: return BTree(self.pager, 1)
 
     def load(self) -> None:
+        self.stale = True
         self.pager.open()
         if not self.pager.size: BTree.create(self.pager); self.pager.commit()
         rows = [schema_row(payload) for _, payload in self.schema().scan()]

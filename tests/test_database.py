@@ -449,6 +449,33 @@ class FileTest(FileTestCase):
         with self.assertRaisesRegex(SQLError, "unable to open database file"): database.execute("SELECT * FROM t")
         self.assertFalse(os.path.exists(self.path))
 
+    def test_changes_between_statements_are_seen(self):
+        database = self.file_database(["CREATE TABLE t(a)", "INSERT INTO t VALUES (1)"])
+        self.sqlite("INSERT INTO t VALUES (2)", "CREATE TABLE u(b)")
+        self.assertEqual(database.execute("SELECT * FROM t"), [(1,), (2,)])
+        self.sqlite("INSERT INTO u VALUES (3)")
+        database.execute("INSERT INTO t VALUES (4)")
+        self.assert_file(database, ["SELECT * FROM t", "SELECT * FROM u"])
+
+    def test_changed_file_with_a_journal_is_locked(self):
+        database = self.file_database(["CREATE TABLE t(a)"])
+        self.sqlite("INSERT INTO t VALUES (1)")
+        journal = f"{self.path}-journal"
+        with open(journal, "wb") as file: file.write(b"busy")
+        for sql in ["SELECT * FROM t", "INSERT INTO t VALUES (2)"]:
+            with self.subTest(sql=sql), self.assertRaisesRegex(SQLError, "database is locked"): database.execute(sql)
+        self.assertTrue(os.path.exists(journal))
+        os.remove(journal)
+        self.assertEqual(database.execute("SELECT * FROM t"), [(1,)])
+
+    def test_failed_reload_is_retried(self):
+        database = self.file_database(["CREATE TABLE t(a)"])
+        self.sqlite("CREATE TABLE u(a)")
+        with patch("tinysqlpy.database.schema_row", side_effect=SQLError("broken")):
+            for attempt in range(2):
+                with self.subTest(attempt=attempt), self.assertRaisesRegex(SQLError, "broken"): database.execute("SELECT 1")
+        self.assertEqual(database.execute("SELECT * FROM u"), [])
+
     def test_failed_statement_changes_nothing(self):
         database = self.file_database(["CREATE TABLE t(a UNIQUE)", "INSERT INTO t VALUES (1)"])
         with open(self.path, "rb") as file: before = file.read()
