@@ -5,6 +5,7 @@ import re
 import shutil
 import sqlite3
 import stat
+import sys
 import tempfile
 import unittest
 from typing import override
@@ -503,9 +504,14 @@ class FileTest(FileTestCase):
         check = f"a{'+1' * 249}"
         parentheses = f"{'(' * 98}a{')' * 98}"
         self.file_database([f"CREATE TABLE t(a CHECK ({check}), b CHECK ({parentheses}))"]).close()
-        database = nested(300, self.file_database)
-        nested(300, lambda: database.execute("INSERT INTO t VALUES (1, 1)"))
+        limit = sys.getrecursionlimit()
+        database = nested(850, self.file_database)
+        nested(850, lambda: database.execute("INSERT INTO t VALUES (1, 1)"))
         self.assertEqual(database.execute("SELECT * FROM t"), [(1, 1)])
+        with self.assertRaises(SQLError): database.execute("SELECT nope")
+        for depth in range(limit - 60, limit):
+            with contextlib.suppress(RecursionError): nested(depth, lambda: database.execute("SELECT 1"))
+        self.assertEqual(sys.getrecursionlimit(), limit)
 
     def test_read_only_file(self):
         self.file_database(["CREATE TABLE t(a)", "INSERT INTO t VALUES (1)"]).close()

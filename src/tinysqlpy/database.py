@@ -1,5 +1,8 @@
 import random
-from collections.abc import Callable, Container, Iterable
+import sys
+import threading
+from collections.abc import Callable, Container, Generator, Iterable
+from contextlib import contextmanager
 from typing import Any
 
 from .binder import bind, require_shallow
@@ -42,6 +45,21 @@ from .tokens import TokenKind as T
 from .values import MAX_INT, Record, Value
 
 type Rows = list[Record]
+
+ENGINE_FRAMES = 1000
+RECURSION_LOCK = threading.Lock()
+
+
+def change_recursion_limit(frames: int) -> None:
+    with RECURSION_LOCK: sys.setrecursionlimit(sys.getrecursionlimit() + frames)
+
+
+@contextmanager
+def engine_stack() -> Generator[None]:
+    change_recursion_limit(0)
+    change_recursion_limit(ENGINE_FRAMES)
+    try: yield
+    finally: change_recursion_limit(-ENGINE_FRAMES)
 
 
 def target(table: Table, name: str, action: str, missing: str) -> int:
@@ -171,6 +189,7 @@ def limit_rows(rows: list[Record], limit: Expr | None, offset: Expr | None) -> l
 
 
 class Database:
+    @engine_stack()
     def __init__(self, path: str | None = None) -> None:
         self.pager, self.stale, self.closed = Pager(path), True, False
         self.tables: dict[str, Table] = {}
@@ -181,6 +200,7 @@ class Database:
 
     def close(self) -> None: self.closed = True; self.pager.close()
 
+    @engine_stack()
     def execute(self, sql: str) -> Rows | None:
         if self.closed: raise SQLError("cannot operate on a closed database")
         statement = parse_stmt(sql)
