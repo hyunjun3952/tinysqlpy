@@ -451,6 +451,12 @@ class CrashingFile:
     def __getattr__(self, name): return getattr(self.file, name)
 
 
+class UnclosableFile(CrashingFile):
+    def close(self):
+        self.file.close()
+        raise OSError
+
+
 def failing_removal(_): return patch("os.remove", side_effect=OSError)
 
 
@@ -502,6 +508,14 @@ class JournalTest(FileTestCase):
                 database, before = self.crashed_database(crash)
                 database.close()
                 self.assertEqual(self.sqlite("PRAGMA integrity_check", self.everything), [[("ok",)], before])
+
+    def test_failing_close_is_ignored(self):
+        database = self.file_database(["CREATE TABLE t(a)"])
+        with patch.object(database.pager, "file", UnclosableFile(database.pager.file, 0)):
+            database.stale = True
+            self.assertEqual(database.execute("SELECT * FROM t"), [])
+            database.close()
+        with patch.object(database.pager, "file", UnclosableFile(database.pager.file, 0)): database.pager.close()
 
     def test_crash_leaves_a_hot_journal(self):
         database, _ = self.crashed_database(failing_removal)
