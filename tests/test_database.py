@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from tinysqlpy.binder import children
 from tinysqlpy.database import Database
-from tinysqlpy.lexer import SQLError
+from tinysqlpy.errors import SQLError
 from tinysqlpy.nodes import Literal, Row
 from tinysqlpy.pager import JOURNAL_MAGIC
 

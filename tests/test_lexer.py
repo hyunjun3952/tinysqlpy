@@ -1,8 +1,9 @@
 import re
 import unittest
 
+from tinysqlpy.errors import SQLError
 from tinysqlpy.keywords import Keyword
-from tinysqlpy.lexer import Lexer, SQLError
+from tinysqlpy.lexer import Lexer
 from tinysqlpy.tokens import QuoteKind, Token
 from tinysqlpy.tokens import TokenKind as T
 

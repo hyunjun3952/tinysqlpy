@@ -5,7 +5,7 @@ import unittest
 from typing import override
 from unittest.mock import patch
 
-from tinysqlpy.lexer import SQLError
+from tinysqlpy.errors import SQLError
 from tinysqlpy.pager import FREE_COUNT, PENDING_BYTE, Pager
 
 

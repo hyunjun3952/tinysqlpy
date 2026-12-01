@@ -2,7 +2,7 @@ import io
 import sys
 
 from .database import Database
-from .lexer import SQLError
+from .errors import SQLError
 
 
 def repl(database: Database) -> None:

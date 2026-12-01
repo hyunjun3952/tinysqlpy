@@ -5,6 +5,7 @@ from typing import Any
 
 from .binder import bind, column_positions, is_constant, is_qualified, require_runnable, require_shallow
 from .btree import BTree
+from .errors import SQLError, malformed
 from .evaluator import (
     MAX_INT,
     Record,
@@ -18,7 +19,7 @@ from .evaluator import (
     sort_key,
     truth,
 )
-from .lexer import Lexer, SQLError
+from .lexer import Lexer
 from .nodes import (
     Affinity,
     Collate,
@@ -40,7 +41,7 @@ from .nodes import (
 )
 from .pager import SCHEMA_COOKIE, Pager
 from .parser import parse_stmt
-from .record import decode_record, encode_record, malformed
+from .record import decode_record, encode_record
 from .table import ROWID, ROWID_NAMES, Table
 from .tokens import TokenKind as T
 

@@ -1,6 +1,6 @@
+from .errors import SQLError
 from .evaluator import evaluate, find_collation, fold
 from .keywords import Keyword as K
-from .lexer import SQLError
 from .nodes import Between, Binary, BoundColumn, Collate, Column, Expr, In, Like, Literal, Param, Unary
 from .table import ROWID, ROWID_NAMES, Table
 from .tokens import QuoteKind

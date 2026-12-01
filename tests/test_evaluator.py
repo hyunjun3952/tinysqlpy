@@ -1,8 +1,8 @@
 import unittest
 from unittest.mock import patch
 
+from tinysqlpy.errors import SQLError
 from tinysqlpy.evaluator import evaluate, explicit_collation, sort_key
-from tinysqlpy.lexer import SQLError
 from tinysqlpy.parser import parse_expr
 
 

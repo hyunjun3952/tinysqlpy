@@ -4,9 +4,10 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from itertools import accumulate
 
+from .errors import malformed
 from .evaluator import MAX_INT
 from .pager import Pager
-from .record import encode_varint, malformed, read_varint, signed
+from .record import encode_varint, read_varint, signed
 
 INTERIOR, LEAF = 5, 13
 MAX_DEPTH = 20
