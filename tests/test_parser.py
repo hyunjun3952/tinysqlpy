@@ -9,6 +9,7 @@ from tinysqlpy.nodes import (
     Column,
     ColumnDef,
     CreateTable,
+    Delete,
     DropTable,
     ForeignKey,
     Insert,
@@ -70,6 +71,22 @@ class DropTableTest(ParserTestCase):
         ]:
             self.assert_error(sql, f'near "{near}": syntax error')
         for sql in ["DROP", "DROP TABLE", "DROP TABLE IF", "DROP TABLE IF EXISTS"]:
+            self.assert_error(sql, "incomplete input")
+
+
+class DeleteTest(ParserTestCase):
+    def test_delete(self):
+        for sql, expected in [
+            ("DELETE FROM t", Delete("t")), ('delete from "a b";', Delete("a b")),
+            ("DELETE FROM t WHERE 1", Delete("t", Literal(1))),
+        ]:
+            with self.subTest(sql=sql):
+                self.assertEqual(parse_stmt(sql), expected)
+
+    def test_errors(self):
+        for sql, near in [("DELETE t", "t"), ("DELETE FROM select", "select"), ("DELETE FROM t x", "x")]:
+            self.assert_error(sql, f'near "{near}": syntax error')
+        for sql in ["DELETE", "DELETE FROM", "DELETE FROM t WHERE"]:
             self.assert_error(sql, "incomplete input")
 
 
@@ -227,7 +244,7 @@ class ErrorTest(ParserTestCase):
 
     def test_syntax_errors(self):
         for sql, near in [
-            ("DELETE FROM t", "DELETE"), ("CREATE INDEX i", "INDEX"), ("CREATE TABLE select(a)", "select"),
+            ("ALTER TABLE t", "ALTER"), ("CREATE INDEX i", "INDEX"), ("CREATE TABLE select(a)", "select"),
             ("CREATE TABLE t()", ")"), ("CREATE TABLE t(a,)", ")"), ("CREATE TABLE t(a NOT 1)", "1"),
             ("CREATE TABLE t(a PRIMARY)", ")"), ("CREATE TABLE t(a INT(x))", "x"), ("CREATE TABLE t(a (1))", "("),
             ("CREATE TABLE t(a DEFAULT ?)", "?"), ("CREATE TABLE t(a DEFAULT -x)", "x"),

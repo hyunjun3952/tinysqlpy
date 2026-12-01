@@ -118,6 +118,11 @@ class Insert:  # insert ... values statement
     rows: tuple[tuple[Expr, ...], ...]
 
 @dataclass
+class Delete:
+    table: str
+    where: Expr | None = None
+
+@dataclass
 class Star: pass  # * in the select list
 
 @dataclass
@@ -131,4 +136,4 @@ class Select:  # single-table select statement
     table: str | None = None
     where: Expr | None = None
 
-type Stmt = CreateTable | DropTable | Insert | Select
+type Stmt = CreateTable | DropTable | Insert | Delete | Select

@@ -272,6 +272,32 @@ class CreateTableTest(DatabaseTestCase):
         self.assert_error("SELECT " + "1+" * 100_000 + "1", "expression tree is too large")
 
 
+class DeleteTest(DatabaseTestCase):
+    def test_delete(self):
+        for sql in [
+            "DELETE FROM t", "DELETE FROM T WHERE a > 1", "DELETE FROM t WHERE b", "DELETE FROM t WHERE b IS NULL",
+            "DELETE FROM t WHERE 0", "DELETE FROM t WHERE NULL", "DELETE FROM t WHERE rowid IN (1, 3)",
+            "DELETE FROM t WHERE t.a = '2'",
+        ]:
+            self.assert_like_sqlite(sql)
+
+    def test_errors(self):
+        for sql in ["DELETE FROM nope", "DELETE FROM t WHERE x"]:
+            self.assert_like_sqlite(sql)
+
+    def test_error_keeps_every_row(self):
+        database = self.database()
+        with self.assertRaisesRegex(SQLError, "ESCAPE expression must be a single character"):
+            database.execute("DELETE FROM t WHERE a = 1 OR 'q' LIKE 'q' ESCAPE b")
+        self.assertEqual(database.execute("SELECT a FROM t"), [(1,), (2,), (3,)])
+
+    def test_largest_rowid_is_reused(self):
+        self.assert_rows([
+            ("DELETE FROM t WHERE a = 3", None), ("INSERT INTO t(a) VALUES (4)", None),
+            ("SELECT rowid, a FROM t", [(1, 1), (2, 2), (3, 4)]),
+        ])
+
+
 class DropTableTest(DatabaseTestCase):
     def test_drop(self):
         for sql in ["DROP TABLE t", "drop table if exists T;"]:

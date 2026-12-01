@@ -1,4 +1,4 @@
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 
 from .evaluator import Record, column_affinity, find_collation, fold
 from .nodes import BoundColumn, ColumnDef, Expr
@@ -26,5 +26,8 @@ class Table:
         return BoundColumn(position + 1, self.affinities[position], self.collations[position])
 
     def insert(self, rows: dict[int, Record]) -> None: self.rows.update(rows)
+
+    def delete(self, rowids: Iterable[int]) -> None:
+        for rowid in rowids: del self.rows[rowid]
 
     def scan(self) -> Iterator[tuple[int, Record]]: yield from sorted(self.rows.items())

@@ -3,7 +3,7 @@ from graphlib import CycleError, TopologicalSorter
 from .binder import bind, column_indexes, is_constant
 from .evaluator import MAX_INT, Record, Value, apply_affinity, collate, evaluate, fold, truth
 from .lexer import SQLError
-from .nodes import Affinity, ColumnDef, CreateTable, DropTable, Expr, Insert, Literal, ResultColumn, Select, Star
+from .nodes import Affinity, ColumnDef, CreateTable, Delete, DropTable, Expr, Insert, Literal, ResultColumn, Select, Star
 from .parser import parse_stmt
 from .table import ROWID_NAMES, Table
 
@@ -88,6 +88,13 @@ def add_keys(table: Table, seen: dict[int, set[Value]], values: Record) -> None:
         keys.add(key)
 
 
+def bind_optional(node: Expr | None, table: Table | None, aliases: dict[str, Expr] | None = None) -> Expr | None:
+    return None if node is None else bind(node, table, aliases)
+
+
+def matches(where: Expr | None, row: Record) -> bool: return where is None or truth(evaluate(where, row)) is True
+
+
 class Database:
     def __init__(self) -> None: self.tables: dict[str, Table] = {}
 
@@ -98,6 +105,7 @@ class Database:
                 case CreateTable(): self.create_table(statement); return None
                 case DropTable(): self.drop_table(statement); return None
                 case Insert(): self.insert(statement); return None
+                case Delete(): self.delete(statement); return None
                 case Select(): return self.select(statement)
         except RecursionError: raise SQLError("expression tree is too large") from None
 
@@ -152,6 +160,11 @@ class Database:
             rows[rowid] = values; last = rowid if last is None else max(last, rowid)
         table.insert(rows)
 
+    def delete(self, statement: Delete) -> None:
+        table = self.table(statement.table)
+        where = bind_optional(statement.where, table)
+        table.delete([rowid for rowid, values in table.scan() if matches(where, (rowid, *values))])
+
     def select(self, statement: Select) -> Rows:
         table = None if statement.table is None else self.table(statement.table)
         if table is None and Star() in statement.columns: raise SQLError("no tables specified")
@@ -163,9 +176,6 @@ class Database:
                 case ResultColumn(expr, alias):
                     results.append(bound := bind(expr, table))
                     if alias is not None: aliases.setdefault(fold(alias), bound)
-        where = None if statement.where is None else bind(statement.where, table, aliases)
+        where = bind_optional(statement.where, table, aliases)
         source = [()] if table is None else ((rowid, *values) for rowid, values in table.scan())
-        return [
-            tuple(evaluate(result, row) for result in results)
-            for row in source if where is None or truth(evaluate(where, row))
-        ]
+        return [tuple(evaluate(result, row) for result in results) for row in source if matches(where, row)]

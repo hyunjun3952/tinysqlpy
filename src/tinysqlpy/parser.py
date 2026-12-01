@@ -12,6 +12,7 @@ from .nodes import (
     Column,
     ColumnDef,
     CreateTable,
+    Delete,
     DropTable,
     Expr,
     ForeignKey,
@@ -170,6 +171,7 @@ class Parser:
             case K.CREATE: return self.create_table()
             case K.DROP: return self.drop_table()
             case K.INSERT: return self.insert()
+            case K.DELETE: return self.delete()
             case K.SELECT: return self.select()
             case _: raise self.error()
 
@@ -195,8 +197,13 @@ class Parser:
         self.expect(K.SELECT)
         columns = self.comma_list(self.result_column)
         table = self.name() if self.accept(K.FROM) else None
-        where = self.expr() if self.accept(K.WHERE) else None
-        return Select(columns, table, where)
+        return Select(columns, table, self.where())
+
+    def delete(self) -> Delete:
+        self.expect(K.DELETE); self.expect(K.FROM)
+        return Delete(self.name(), self.where())
+
+    def where(self) -> Expr | None: return self.expr() if self.accept(K.WHERE) else None
 
     def result_column(self) -> ResultColumn | Star:
         if self.accept(T.STAR): return Star()
