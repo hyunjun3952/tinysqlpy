@@ -1,14 +1,77 @@
 import os
 import struct
+from collections.abc import Iterator
 from typing import IO
 
 from .lexer import SQLError
 from .record import malformed
 
 MAGIC = b"SQLite format 3\x00"
+JOURNAL_MAGIC = bytes.fromhex("d9d505f920a163d7")
 PAGE_SIZE = 4096
+SECTOR_SIZE = 512
 PENDING_BYTE = 1 << 30
 FREE_HEAD, FREE_COUNT, SCHEMA_COOKIE = 32, 36, 40
+
+
+def power_of_two(number: int, low: int, high: int) -> bool: return low <= number <= high and not number & number - 1
+
+
+def sync(file: IO[bytes]) -> None: file.flush(); os.fsync(file.fileno())
+
+
+def sync_directory(path: str) -> None:
+    if os.name != "posix": return
+    descriptor = os.open(os.path.dirname(os.path.abspath(path)), os.O_RDONLY)
+    try: os.fsync(descriptor)
+    finally: os.close(descriptor)
+
+
+def checksum(nonce: int, page: bytes) -> int: return nonce + sum(page[len(page) - 200:0:-200]) & 0xffffffff
+
+
+def write_journal(path: str, pages: list[tuple[int, bytes]], size: int, page_size: int) -> None:
+    nonce = int.from_bytes(os.urandom(4))
+    with open(path, "wb") as file:
+        fields = struct.pack(">5I", len(pages), nonce, size, SECTOR_SIZE, page_size)
+        file.write((bytes(len(JOURNAL_MAGIC)) + fields).ljust(SECTOR_SIZE, b"\x00"))
+        for number, page in pages: file.write(struct.pack(">I", number) + page + struct.pack(">I", checksum(nonce, page)))
+        sync(file)
+        file.seek(0); file.write(JOURNAL_MAGIC); sync(file)
+    sync_directory(path)
+
+
+def journal_pages(journal: bytes, sector: int, page_size: int) -> Iterator[tuple[int, bytes]]:
+    start, length = 0, page_size + 8
+    while journal.startswith(JOURNAL_MAGIC, start) and start + 28 <= len(journal):
+        count, nonce = struct.unpack_from(">II", journal, start + 8)
+        offset = start + sector
+        if count == 0xffffffff: count = (len(journal) - offset) // length
+        for _ in range(count):
+            if offset + length > len(journal): return
+            number, page = int.from_bytes(journal[offset:offset + 4]), journal[offset + 4:offset + 4 + page_size]
+            if not number or checksum(nonce, page) != int.from_bytes(journal[offset + 4 + page_size:offset + length]): return
+            yield number, page
+            offset += length
+        start = (offset + sector - 1) // sector * sector
+
+
+def replay(journal: bytes, file: IO[bytes]) -> None:
+    if len(journal) < 28 or not journal.startswith(JOURNAL_MAGIC): return
+    if journal.endswith(JOURNAL_MAGIC): raise SQLError("super-journals are not supported")
+    size, sector, page_size = struct.unpack_from(">3I", journal, 16)
+    if not (power_of_two(sector, 32, 65536) and power_of_two(page_size, 512, 65536)): raise malformed()
+    for number, page in journal_pages(journal, sector, page_size):
+        if number <= size: file.seek((number - 1) * page_size); file.write(page)
+    file.truncate(size * page_size); sync(file)
+
+
+def recover(path: str, file: IO[bytes]) -> None:
+    try:
+        with open(path, "rb") as source: journal = source.read()
+    except FileNotFoundError: return
+    if file.seek(0, os.SEEK_END): replay(journal, file)
+    os.remove(path); sync_directory(path)
 
 
 def new_header(page_size: int) -> bytes:
@@ -38,19 +101,19 @@ class Pager:
         self.close(); self.file = open_file(self.path)
         self.cache.clear()
         self.page_size = self.usable = PAGE_SIZE
-        length = self.file.seek(0, os.SEEK_END)
         self.size = self.committed = 0
-        if not length: return
-        self.file.seek(0)
-        try: self.read_header(self.file.read(100), length)
-        except SQLError: self.close(); raise
+        try:
+            recover(f"{self.path}-journal", self.file)
+            if not (length := self.file.seek(0, os.SEEK_END)): return
+            self.file.seek(0)
+            self.read_header(self.file.read(100), length)
+        except (SQLError, OSError): self.close(); raise
 
     def read_header(self, header: bytes, length: int) -> None:
         if len(header) < 100 or not header.startswith(MAGIC): raise SQLError("file is not a database")
         page_size, write_version, read_version, reserved, *fractions = struct.unpack_from(">H6B", header, 16)
         if page_size == 1: page_size = 65536
-        if not 512 <= page_size <= 65536 or page_size & page_size - 1 or fractions != [64, 32, 32]:
-            raise SQLError("file is not a database")
+        if not power_of_two(page_size, 512, 65536) or fractions != [64, 32, 32]: raise SQLError("file is not a database")
         if page_size - reserved < 480: raise SQLError("file is not a database")
         counter, size = struct.unpack_from(">II", header, 24)
         schema_format, _, largest_root, encoding = struct.unpack_from(">4I", header, 44)
@@ -135,10 +198,19 @@ class Pager:
         self.cache.update(self.dirty); self.dirty.clear()
         self.committed = self.size
 
+    def original(self, file: IO[bytes], number: int) -> tuple[int, bytes]:
+        file.seek((number - 1) * self.page_size)
+        if len(page := file.read(self.page_size)) != self.page_size: raise malformed()
+        return number, page
+
     def save(self, file: IO[bytes]) -> None:
+        journal = f"{self.path}-journal"
+        originals = [self.original(file, number) for number in sorted(self.dirty) if number <= self.committed]
+        write_journal(journal, originals, self.committed, self.page_size)
         for number, page in sorted(self.dirty.items()):
             file.seek((number - 1) * self.page_size); file.write(page)
-        file.flush(); os.fsync(file.fileno())
+        sync(file)
+        os.remove(journal); sync_directory(journal)
 
     def rollback(self) -> bool:
         changed = bool(self.dirty)

@@ -1,13 +1,16 @@
 import os
 import random
 import re
+import shutil
 import sqlite3
 import tempfile
 import unittest
 from typing import override
+from unittest.mock import patch
 
 from tinysqlpy.database import Database
 from tinysqlpy.lexer import SQLError
+from tinysqlpy.pager import JOURNAL_MAGIC
 
 SETUP = ["CREATE TABLE t(a, b DEFAULT 10)", "INSERT INTO t VALUES (1, 'x'), (2, NULL)", "INSERT INTO t(a) VALUES (3)"]
 
@@ -417,6 +420,142 @@ class FileTest(FileTestCase):
         for sql in ["INSERT INTO t VALUES (2), (1)", "CREATE TABLE u(a CHECK (x))", "DROP TABLE nope"]:
             with self.subTest(sql=sql), self.assertRaises(SQLError): database.execute(sql)
         with open(self.path, "rb") as file: self.assertEqual(file.read(), before)
+
+
+class Crash(BaseException): pass
+
+
+class CrashingFile:
+    def __init__(self, file, writes): self.file, self.writes = file, writes
+
+    def write(self, data):
+        if not self.writes: raise Crash
+        self.writes -= 1
+        return self.file.write(data)
+
+    def __getattr__(self, name): return getattr(self.file, name)
+
+
+def failing_removal(_): return patch("os.remove", side_effect=OSError)
+
+
+class JournalTest(FileTestCase):
+    change = "UPDATE t SET b = b || 'changed'"
+    everything = "SELECT rowid, * FROM t"
+
+    def crashed_database(self, crash):
+        if os.path.exists(self.path): os.remove(self.path)
+        database = self.file_database(["CREATE TABLE t(a, b)"])
+        for number in range(20): database.execute(f"INSERT INTO t VALUES ({number}, '{'x' * 900}')")
+        before = database.execute(self.everything)
+        with crash(database), self.assertRaises((Crash, SQLError)): database.execute(self.change)
+        return database, before
+
+    def crashes(self):
+        for writes in range(6):
+            def crash_write(database, writes=writes):
+                return patch.object(database.pager, "file", CrashingFile(database.pager.file, writes))
+            yield f"database write {writes}", crash_write
+        for calls in range(3):
+            def crash_sync(_, calls=calls): return patch("os.fsync", side_effect=[None] * calls + [Crash])
+            yield f"fsync {calls}", crash_sync
+        yield "journal removal", failing_removal
+
+    def test_same_database_recovers(self):
+        for name, crash in self.crashes():
+            with self.subTest(name=name):
+                database, before = self.crashed_database(crash)
+                self.assertEqual(database.execute(self.everything), before)
+                self.assertFalse(os.path.exists(f"{self.path}-journal"))
+                database.execute(self.change)
+                self.assert_file(database, [self.everything])
+                database.close()
+
+    def test_reopened_database_recovers(self):
+        for name, crash in self.crashes():
+            with self.subTest(name=name):
+                database, before = self.crashed_database(crash)
+                database.close()
+                reopened = self.file_database()
+                self.assertEqual(reopened.execute(self.everything), before)
+                self.assert_file(reopened, [self.everything])
+                reopened.close()
+
+    def test_sqlite_recovers_our_journal(self):
+        for name, crash in self.crashes():
+            with self.subTest(name=name):
+                database, before = self.crashed_database(crash)
+                database.close()
+                self.assertEqual(self.sqlite("PRAGMA integrity_check", self.everything), [[("ok",)], before])
+
+    def test_crash_leaves_a_hot_journal(self):
+        database, _ = self.crashed_database(failing_removal)
+        database.close()
+        with open(f"{self.path}-journal", "rb") as file: self.assertTrue(file.read().startswith(JOURNAL_MAGIC))
+
+    def test_crash_while_creating_the_file(self):
+        for calls in range(3):
+            with self.subTest(calls=calls):
+                if os.path.exists(self.path): os.remove(self.path)
+                with patch("os.fsync", side_effect=[None] * calls + [Crash]), self.assertRaises(Crash): Database(self.path)
+                database = self.file_database(["CREATE TABLE IF NOT EXISTS t(a)"])
+                self.assert_file(database, ["SELECT * FROM t"])
+                database.close()
+
+    def test_recovers_a_sqlite_journal(self):
+        self.sqlite("PRAGMA page_size=512", "CREATE TABLE t(a, b)")
+        connection = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(connection.close)
+        connection.executemany("INSERT INTO t VALUES (?, ?)", [(number, "x" * 300) for number in range(300)])
+        before = connection.execute(self.everything).fetchall()
+        with open(self.path, "rb") as file: committed = file.read()
+        for sql in ["PRAGMA cache_size=5", "BEGIN", "UPDATE t SET b = b || b", "DELETE FROM t WHERE a % 2"]:
+            connection.execute(sql)
+        copy = f"{self.path}.copy"
+        shutil.copy(self.path, copy); shutil.copy(f"{self.path}-journal", f"{copy}-journal")
+        with open(copy, "rb") as file: self.assertNotEqual(file.read(), committed)
+        database = Database(copy)
+        self.addCleanup(database.close)
+        self.assertEqual(database.execute(self.everything), before)
+        with open(copy, "rb") as file: self.assertEqual(file.read(), committed)
+        self.assertFalse(os.path.exists(f"{copy}-journal"))
+
+    def test_incomplete_journals_are_removed(self):
+        self.file_database(["CREATE TABLE t(a)", "INSERT INTO t VALUES (1)"]).close()
+        sizes = (1).to_bytes(4) + (512).to_bytes(4) + (4096).to_bytes(4)
+        header = (JOURNAL_MAGIC + (1).to_bytes(4) + bytes(4) + sizes).ljust(512, b"\x00")
+        with open(self.path, "rb") as file: content = file.read()
+        for journal in [b"", b"x", bytes(512), JOURNAL_MAGIC, header[:28] + bytes(484), header + bytes(100)]:
+            with self.subTest(journal=journal[:30], length=len(journal)):
+                with open(f"{self.path}-journal", "wb") as file: file.write(journal)
+                with open(self.path, "wb") as file: file.write(content)
+                database = self.file_database()
+                self.assertFalse(os.path.exists(f"{self.path}-journal"))
+                database.close()
+
+    def test_bad_checksum_is_not_replayed(self):
+        self.file_database(["CREATE TABLE t(a)", "INSERT INTO t VALUES (1)"]).close()
+        sizes = (2).to_bytes(4) + (512).to_bytes(4) + (4096).to_bytes(4)
+        header = (JOURNAL_MAGIC + (1).to_bytes(4) + bytes(4) + sizes).ljust(512, b"\x00")
+        with open(f"{self.path}-journal", "wb") as file: file.write(header + (2).to_bytes(4) + bytes(4096) + b"\xff" * 4)
+        self.assertEqual(self.file_database().execute("SELECT a FROM t"), [(1,)])
+
+    def test_rejected_journals_are_kept(self):
+        self.file_database(["CREATE TABLE t(a)"]).close()
+        for journal, message in [
+            (JOURNAL_MAGIC + bytes(504) + JOURNAL_MAGIC, "super-journals are not supported"),
+            (JOURNAL_MAGIC + bytes(504), "database disk image is malformed"),
+        ]:
+            with self.subTest(message=message):
+                with open(f"{self.path}-journal", "wb") as file: file.write(journal)
+                with self.assertRaisesRegex(SQLError, message): Database(self.path)
+                self.assertTrue(os.path.exists(f"{self.path}-journal"))
+
+    def test_journal_of_a_missing_file_is_ignored(self):
+        database, _ = self.crashed_database(failing_removal)
+        database.close(); os.remove(self.path)
+        self.assertEqual(self.file_database().tables, {})
+        self.assertFalse(os.path.exists(f"{self.path}-journal"))
 
 
 class SqliteFileTest(FileTestCase):

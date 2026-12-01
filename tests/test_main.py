@@ -1,13 +1,16 @@
 import io
+import os
+import tempfile
 import unittest
 from unittest.mock import patch
 
 from tinysqlpy.main import main
 
 
-def run(lines, encoding="utf-8"):
+def run(lines, encoding="utf-8", arguments=()):
     output = io.TextIOWrapper(io.BytesIO(), encoding=encoding, newline="\n")
-    with patch("builtins.input", side_effect=lines), patch("sys.stdout", output): main()
+    argv = ["tinysqlpy", *arguments]
+    with patch("builtins.input", side_effect=lines), patch("sys.stdout", output), patch("sys.argv", argv): main()
     output.flush()
     return output.buffer.getvalue().decode(encoding)
 
@@ -26,6 +29,21 @@ class ReplTest(unittest.TestCase):
         for sql, expected in [("SELECT 'é'", "('\\xe9',)\n\n"), ('SELECT * FROM "é"', "no such table: \\xe9\n\n")]:
             with self.subTest(sql=sql):
                 self.assertEqual(run([sql, EOFError], "ascii"), expected)
+
+    def test_database_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            arguments = [os.path.join(directory, "test.db")]
+            run(["CREATE TABLE t(a)", "INSERT INTO t VALUES (1)", EOFError], arguments=arguments)
+            self.assertEqual(run(["SELECT a FROM t", EOFError], arguments=arguments), "(1,)\n\n")
+
+    def test_startup_errors(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for arguments, message in [
+                ([directory], "unable to open database file"), (["a", "b"], "usage: tinysqlpy [database]"),
+            ]:
+                with self.subTest(message=message), self.assertRaises(SystemExit) as caught:
+                    run([EOFError], arguments=arguments)
+                self.assertEqual(caught.exception.code, message)
 
 
 if __name__ == "__main__":
