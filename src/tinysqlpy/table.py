@@ -16,7 +16,7 @@ class Table:
         self.collations = tuple(find_collation(column.collation or "binary") for column in columns)
         self.rowid_column = next((
             position for position, column in enumerate(columns)
-            if column.primary_key and (column.type_name or "").upper() == "INTEGER"
+            if column.primary_key and (column.type_name or "").strip("\"'`[]").upper() == "INTEGER"
         ), None)
         self.stored = tuple(
             position for position, column in enumerate(columns) if column.generated is None or column.stored

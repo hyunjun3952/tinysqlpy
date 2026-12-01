@@ -397,6 +397,13 @@ class FileTest(FileTestCase):
             self.assertEqual(database.execute(everything), reference.execute(everything).fetchall())
             self.assert_file(database, [everything])
 
+    def test_quoted_integer_primary_key(self):
+        database = self.file_database()
+        for number, type_name in enumerate(('"INTEGER"', "'integer'", "[Integer]", "`INTEGER`")):
+            database.execute(f"CREATE TABLE t{number}(id {type_name} PRIMARY KEY)")
+            database.execute(f"INSERT INTO t{number} VALUES (NULL), (7)")
+            self.assert_file(database, [f"SELECT rowid, id FROM t{number}"])
+
     def test_many_tables(self):
         database = self.file_database([f"CREATE TABLE t{number}(a DEFAULT '{'x' * 300}')" for number in range(60)])
         for number in range(0, 60, 2): database.execute(f"DROP TABLE t{number}")
