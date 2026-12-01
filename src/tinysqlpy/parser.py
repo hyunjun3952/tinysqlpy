@@ -27,6 +27,7 @@ from .nodes import (
     Star,
     Stmt,
     Unary,
+    Update,
 )
 from .tokens import ParamValue, Token
 from .tokens import TokenKind as T
@@ -171,6 +172,7 @@ class Parser:
             case K.CREATE: return self.create_table()
             case K.DROP: return self.drop_table()
             case K.INSERT: return self.insert()
+            case K.UPDATE: return self.update()
             case K.DELETE: return self.delete()
             case K.SELECT: return self.select()
             case _: raise self.error()
@@ -198,6 +200,16 @@ class Parser:
         columns = self.comma_list(self.result_column)
         table = self.name() if self.accept(K.FROM) else None
         return Select(columns, table, self.where())
+
+    def update(self) -> Update:
+        self.expect(K.UPDATE)
+        table = self.name(); self.expect(K.SET)
+        assignments = self.comma_list(self.assignment)
+        return Update(table, assignments, self.where())
+
+    def assignment(self) -> tuple[str, Expr]:
+        name = self.name(); self.expect(T.EQ)
+        return name, self.expr()
 
     def delete(self) -> Delete:
         self.expect(K.DELETE); self.expect(K.FROM)

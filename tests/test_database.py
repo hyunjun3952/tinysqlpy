@@ -272,6 +272,56 @@ class CreateTableTest(DatabaseTestCase):
         self.assert_error("SELECT " + "1+" * 100_000 + "1", "expression tree is too large")
 
 
+class UpdateTest(DatabaseTestCase):
+    def test_update(self):
+        for sql in [
+            "UPDATE t SET a = 0", "update T set A = a + 1, B = a WHERE a > 1", "UPDATE t SET a = b, b = a",
+            "UPDATE t SET a = 7, a = 8", "UPDATE t SET b = NULL WHERE b", "UPDATE t SET a = 1 WHERE 0",
+            "UPDATE t SET rowid = rowid + 10", "UPDATE t SET oid = '9' WHERE a = 1",
+            "UPDATE t SET rowid = 8, _rowid_ = 9 WHERE a = 1",
+        ]:
+            self.assert_like_sqlite(sql)
+
+    def test_errors(self):
+        for sql in [
+            "UPDATE nope SET a = 1", "UPDATE t SET x = 1", "UPDATE t SET a = x", "UPDATE t SET a = 1 WHERE x",
+            "UPDATE t SET rowid = NULL", "UPDATE t SET rowid = 1.5", "UPDATE t SET rowid = 'a'", "UPDATE t SET rowid = 1",
+            "UPDATE t SET rowid = rowid + 1",
+        ]:
+            self.assert_like_sqlite(sql)
+
+
+class UpdateConstraintTest(DatabaseTestCase):
+    setup = [
+        "CREATE TABLE t(id INTEGER PRIMARY KEY, u INT UNIQUE, name TEXT UNIQUE COLLATE nocase, "
+        "n INT NOT NULL CHECK (n > 0), g AS (u * 10) CHECK (g < 100))",
+        "INSERT INTO t VALUES (1, 4, 'a', 1), (2, 3, 'b', 2), (3, 8, NULL, 3)",
+    ]
+
+    def test_update(self):
+        for sql in [
+            "UPDATE t SET u = u", "UPDATE t SET name = 'A' WHERE id = 1", "UPDATE t SET name = NULL", "UPDATE t SET n = '5'",
+            "UPDATE t SET u = u + 1", "UPDATE t SET u = u + 1 WHERE u > 0", "UPDATE t SET id = id - 1",
+            "UPDATE t SET id = id + 10 WHERE id > 1", "UPDATE t SET id = 9, u = 1 WHERE id = 1",
+        ]:
+            self.assert_like_sqlite(sql)
+
+    def test_violations(self):
+        for sql in [
+            "UPDATE t SET u = u - 1", "UPDATE t SET u = u - 1 WHERE u > 0", "UPDATE t SET u = 7 - u", "UPDATE t SET u = 5",
+            "UPDATE t SET name = 'B' WHERE id = 1", "UPDATE t SET id = id + 1", "UPDATE t SET id = 2 WHERE id = 1",
+            "UPDATE t SET id = NULL", "UPDATE t SET n = NULL", "UPDATE t SET n = n - 1", "UPDATE t SET u = 10 WHERE id = 3",
+            "UPDATE t SET g = 1",
+        ]:
+            self.assert_like_sqlite(sql)
+
+    def test_error_changes_no_row(self):
+        database = self.database()
+        before = database.execute("SELECT * FROM t")
+        with self.assertRaisesRegex(SQLError, "CHECK constraint failed"): database.execute("UPDATE t SET n = 3 - n")
+        self.assertEqual(database.execute("SELECT * FROM t"), before)
+
+
 class DeleteTest(DatabaseTestCase):
     def test_delete(self):
         for sql in [

@@ -20,6 +20,7 @@ from tinysqlpy.nodes import (
     Select,
     Star,
     Unary,
+    Update,
 )
 from tinysqlpy.parser import parse_expr, parse_stmt
 from tinysqlpy.tokens import TokenKind as T
@@ -71,6 +72,27 @@ class DropTableTest(ParserTestCase):
         ]:
             self.assert_error(sql, f'near "{near}": syntax error')
         for sql in ["DROP", "DROP TABLE", "DROP TABLE IF", "DROP TABLE IF EXISTS"]:
+            self.assert_error(sql, "incomplete input")
+
+
+class UpdateTest(ParserTestCase):
+    def test_update(self):
+        one, two = Literal(1), Literal(2)
+        for sql, expected in [
+            ("UPDATE t SET a = 1", Update("t", (("a", one),))),
+            ('update "a b" set [c d] == 1, left = 2;', Update("a b", (("c d", one), ("left", two)))),
+            ("UPDATE t SET a = 1 WHERE 2", Update("t", (("a", one),), two)),
+        ]:
+            with self.subTest(sql=sql):
+                self.assertEqual(parse_stmt(sql), expected)
+
+    def test_errors(self):
+        for sql, near in [
+            ("UPDATE t a = 1", "a"), ("UPDATE t SET a 1", "1"), ("UPDATE t SET a < 1", "<"), ("UPDATE t SET a = 1,", None),
+            ("UPDATE t SET (a) = 1", "("), ("UPDATE t SET a = 1 x y", "x"),
+        ]:
+            self.assert_error(sql, f'near "{near}": syntax error' if near else "incomplete input")
+        for sql in ["UPDATE", "UPDATE t", "UPDATE t SET", "UPDATE t SET a", "UPDATE t SET a =", "UPDATE t SET a = 1 WHERE"]:
             self.assert_error(sql, "incomplete input")
 
 

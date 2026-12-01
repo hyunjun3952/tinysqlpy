@@ -1,9 +1,23 @@
+from collections.abc import Iterable
 from graphlib import CycleError, TopologicalSorter
 
 from .binder import bind, column_indexes, is_constant
 from .evaluator import MAX_INT, Record, Value, apply_affinity, collate, evaluate, fold, truth
 from .lexer import SQLError
-from .nodes import Affinity, ColumnDef, CreateTable, Delete, DropTable, Expr, Insert, Literal, ResultColumn, Select, Star
+from .nodes import (
+    Affinity,
+    ColumnDef,
+    CreateTable,
+    Delete,
+    DropTable,
+    Expr,
+    Insert,
+    Literal,
+    ResultColumn,
+    Select,
+    Star,
+    Update,
+)
 from .parser import parse_stmt
 from .table import ROWID_NAMES, Table
 
@@ -35,12 +49,12 @@ def generation_order(table: Table) -> list[tuple[int, Expr]]:
         raise SQLError(f'generated column loop on "{table.columns[error.args[1][0]].name}"') from None
 
 
-def target(table: Table, table_name: str, name: str) -> int:
+def target(table: Table, name: str, action: str, missing: str) -> int:
     if (position := table.position(name)) is None:
         if fold(name) in ROWID_NAMES: return ROWID
-        raise SQLError(f"table {table_name} has no column named {name}")
+        raise SQLError(missing)
     if (column := table.columns[position]).generated is not None:
-        raise SQLError(f'cannot INSERT into generated column "{column.name}"')
+        raise SQLError(f'cannot {action} generated column "{column.name}"')
     return ROWID if position == table.rowid_column else position
 
 
@@ -52,12 +66,15 @@ def assign(positions: list[int], exprs: list[Expr]) -> dict[int, Expr]:
     return given
 
 
-def new_rowid(expr: Expr | None, last: int | None) -> int:
-    if expr is None or (value := evaluate(expr)) is None:
-        if last == MAX_INT: raise SQLError("database or disk is full")
-        return 1 if last is None else last + 1
+def require_integer(value: Value) -> int:
     if isinstance(number := apply_affinity(value, Affinity.INTEGER), int): return number
     raise SQLError("datatype mismatch")
+
+
+def new_rowid(expr: Expr | None, last: int | None) -> int:
+    if expr is not None and (value := evaluate(expr)) is not None: return require_integer(value)
+    if last == MAX_INT: raise SQLError("database or disk is full")
+    return 1 if last is None else last + 1
 
 
 def build_row(table: Table, rowid: int, given: dict[int, Expr]) -> Record:
@@ -67,6 +84,20 @@ def build_row(table: Table, rowid: int, given: dict[int, Expr]) -> Record:
         if column.generated is not None: values.append(None); continue
         expr = given.get(position) or bind(column.default or Literal(None), None)
         values.append(apply_affinity(evaluate(expr), table.affinities[position]))
+    return finish_row(table, rowid, values)
+
+
+def change_row(table: Table, rowid: int, old: Record, changes: dict[int, Expr]) -> tuple[int, Record]:
+    row = (rowid, *old)
+    new = {position: evaluate(expr, row) for position, expr in changes.items()}
+    if ROWID in new: rowid = require_integer(new[ROWID])
+    values = [apply_affinity(new[position], table.affinities[position]) if position in new else value
+              for position, value in enumerate(old)]
+    if table.rowid_column is not None: values[table.rowid_column] = rowid
+    return rowid, finish_row(table, rowid, values)
+
+
+def finish_row(table: Table, rowid: int, values: list[Value]) -> Record:
     for position, expr in table.generated:
         values[position] = apply_affinity(evaluate(expr, (rowid, *values)), table.affinities[position])
     for column, value in zip(table.columns, values, strict=True):
@@ -81,11 +112,28 @@ def unique_error(table: Table, column_name: str) -> SQLError:
     return SQLError(f"UNIQUE constraint failed: {table.name}.{column_name}")
 
 
+def rowid_error(table: Table) -> SQLError:
+    return unique_error(table, "rowid" if table.rowid_column is None else table.columns[table.rowid_column].name)
+
+
 def add_keys(table: Table, seen: dict[int, set[Value]], values: Record) -> None:
     for position, keys in seen.items():
         if (key := collate(values[position], table.collations[position])) is None: continue
         if key in keys: raise unique_error(table, table.columns[position].name)
         keys.add(key)
+
+
+def remove_keys(table: Table, seen: dict[int, set[Value]], values: Record) -> None:
+    for position, keys in seen.items(): keys.discard(collate(values[position], table.collations[position]))
+
+
+def unique_keys(table: Table, rows: Iterable[Record]) -> dict[int, set[Value]]:
+    seen: dict[int, set[Value]] = {
+        position: set() for position, column in enumerate(table.columns)
+        if (column.unique or column.primary_key) and position != table.rowid_column
+    }
+    for values in rows: add_keys(table, seen, values)
+    return seen
 
 
 def bind_optional(node: Expr | None, table: Table | None, aliases: dict[str, Expr] | None = None) -> Expr | None:
@@ -105,6 +153,7 @@ class Database:
                 case CreateTable(): self.create_table(statement); return None
                 case DropTable(): self.drop_table(statement); return None
                 case Insert(): self.insert(statement); return None
+                case Update(): self.update(statement); return None
                 case Delete(): self.delete(statement); return None
                 case Select(): return self.select(statement)
         except RecursionError: raise SQLError("expression tree is too large") from None
@@ -137,28 +186,44 @@ class Database:
     def insert(self, statement: Insert) -> None:
         table = self.table(statement.table)
         names = statement.columns or tuple(column.name for column in table.columns if column.generated is None)
-        positions = [target(table, statement.table, name) for name in names]
+        positions = [
+            target(table, name, "INSERT into", f"table {statement.table} has no column named {name}") for name in names
+        ]
         bound_rows = [[bind(expr, None) for expr in row] for row in statement.rows]
         if (count := len(bound_rows[0])) != len(positions):
             if statement.columns: raise SQLError(f"{count} values for {len(positions)} columns")
             raise SQLError(f"table {statement.table} has {len(positions)} columns but {count} values were supplied")
         existing = dict(table.scan())
-        seen: dict[int, set[Value]] = {
-            position: set() for position, column in enumerate(table.columns)
-            if (column.unique or column.primary_key) and position != table.rowid_column
-        }
-        for values in existing.values(): add_keys(table, seen, values)
+        seen = unique_keys(table, existing.values())
         last = max(existing, default=None)
         rows: dict[int, Record] = {}
         for exprs in bound_rows:
             given = assign(positions, exprs)
             rowid = new_rowid(given.get(ROWID), last)
             values = build_row(table, rowid, given)
-            if rowid in existing or rowid in rows:
-                raise unique_error(table, "rowid" if table.rowid_column is None else table.columns[table.rowid_column].name)
+            if rowid in existing or rowid in rows: raise rowid_error(table)
             add_keys(table, seen, values)
             rows[rowid] = values; last = rowid if last is None else max(last, rowid)
         table.insert(rows)
+
+    def update(self, statement: Update) -> None:
+        table = self.table(statement.table)
+        changes = {
+            target(table, name, "UPDATE", f"no such column: {name}"): bind(expr, table)
+            for name, expr in statement.assignments
+        }
+        where = bind_optional(statement.where, table)
+        rows = dict(table.scan())
+        matched = {rowid: values for rowid, values in rows.items() if matches(where, (rowid, *values))}
+        rowids, seen = set(rows), unique_keys(table, rows.values())
+        updated: dict[int, Record] = {}
+        for rowid, old in matched.items():
+            new_id, values = change_row(table, rowid, old, changes)
+            rowids.remove(rowid); remove_keys(table, seen, old)
+            if new_id in rowids: raise rowid_error(table)
+            add_keys(table, seen, values)
+            rowids.add(new_id); updated[new_id] = values
+        table.delete(matched); table.insert(updated)
 
     def delete(self, statement: Delete) -> None:
         table = self.table(statement.table)

@@ -118,6 +118,12 @@ class Insert:  # insert ... values statement
     rows: tuple[tuple[Expr, ...], ...]
 
 @dataclass
+class Update:
+    table: str
+    assignments: tuple[tuple[str, Expr], ...]
+    where: Expr | None = None
+
+@dataclass
 class Delete:
     table: str
     where: Expr | None = None
@@ -136,4 +142,4 @@ class Select:  # single-table select statement
     table: str | None = None
     where: Expr | None = None
 
-type Stmt = CreateTable | DropTable | Insert | Delete | Select
+type Stmt = CreateTable | DropTable | Insert | Update | Delete | Select
