@@ -117,6 +117,13 @@ class HeaderTest(PagerTestCase):
                 with open(self.path, "wb") as file: file.write(content)
                 with self.assertRaisesRegex(SQLError, "file is not a database"): self.pager(self.path)
 
+    def test_page_count_larger_than_the_file(self):
+        self.sqlite("CREATE TABLE t(a)")
+        for count in (3, 100_000, 0xffffffff):
+            with self.subTest(count=count):
+                with open(self.path, "r+b") as file: file.seek(28); file.write(count.to_bytes(4))
+                with self.assertRaisesRegex(SQLError, "malformed"): self.pager(self.path)
+
     def test_unopenable_path(self):
         with self.assertRaisesRegex(SQLError, "unable to open database file"):
             self.pager(os.path.join(self.path, "missing", "test.db"))
