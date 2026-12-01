@@ -2,9 +2,9 @@
 
 ## 1. 메모리 DB 마무리 (다음 작업)
 
-- [ ] 제약 실행: `PRIMARY KEY`(`INTEGER PRIMARY KEY`는 rowid, 자동 번호), `UNIQUE`, `CHECK`
+- [x] 제약 실행: `PRIMARY KEY`(`INTEGER PRIMARY KEY`는 rowid, 자동 번호), `UNIQUE`, `CHECK`
 - [ ] `COLLATE`(완료), 생성 컬럼 실행 (지금은 `unsupported constraint` 오류)
-- [ ] `rowid`를 직접 지정하는 `INSERT`
+- [x] `rowid`를 직접 지정하는 `INSERT`
 - [x] 식 평가: `IN`, `BETWEEN`, `LIKE`, `GLOB`
 
 ## 2. 문장 넓히기

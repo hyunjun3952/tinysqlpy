@@ -82,6 +82,11 @@ class ForeignKey:  # references clause
     deferred: bool = False
 
 @dataclass
+class Check:
+    expr: Expr
+    label: str
+
+@dataclass
 class ColumnDef:  # column definition in create table
     name: str
     type_name: str | None = None
@@ -89,7 +94,7 @@ class ColumnDef:  # column definition in create table
     primary_key: bool = False
     unique: bool = False
     default: Expr | None = None
-    checks: tuple[Expr, ...] = ()
+    checks: tuple[Check, ...] = ()
     collation: str | None = None
     references: tuple[ForeignKey, ...] = ()
     generated: Expr | None = None

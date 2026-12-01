@@ -5,6 +5,7 @@ from tinysqlpy.keywords import Keyword as K
 from tinysqlpy.lexer import SQLError
 from tinysqlpy.nodes import (
     Binary,
+    Check,
     Column,
     ColumnDef,
     CreateTable,
@@ -82,7 +83,8 @@ class ColumnDefTest(ParserTestCase):
 class CheckCollateGeneratedTest(ParserTestCase):
     def test_check_collate_constraint(self):
         self.assert_columns([
-            ("a CHECK (1) CHECK (2)", ColumnDef("a", checks=(Literal(1), Literal(2)))),
+            ("a CHECK (1) CHECK ( 2 )", ColumnDef("a", checks=(Check(Literal(1), "1"), Check(Literal(2), "2")))),
+            ("a CONSTRAINT c NOT NULL CHECK (1)", ColumnDef("a", not_null=True, checks=(Check(Literal(1), "c"),))),
             ("a COLLATE nocase", ColumnDef("a", collation="nocase")), ("a COLLATE 'rtrim'", ColumnDef("a", collation="rtrim")),
             ("a CONSTRAINT c UNIQUE", ColumnDef("a", unique=True)), ("a CONSTRAINT c", ColumnDef("a")),
         ])

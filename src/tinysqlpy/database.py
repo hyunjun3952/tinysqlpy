@@ -1,39 +1,67 @@
 from .binder import bind, is_constant
-from .evaluator import Record, apply_affinity, evaluate, fold, truth
+from .evaluator import MAX_INT, Record, Value, apply_affinity, collate, evaluate, fold, truth
 from .lexer import SQLError
-from .nodes import ColumnDef, CreateTable, Expr, Insert, Literal, ResultColumn, Select, Star
+from .nodes import Affinity, ColumnDef, CreateTable, Expr, Insert, Literal, ResultColumn, Select, Star
 from .parser import parse_stmt
 from .table import ROWID_NAMES, Table
 
 type Rows = list[Record]
 
+ROWID = -1
+
 
 def check_column(column: ColumnDef) -> None:
-    unsupported = {
-        "PRIMARY KEY": column.primary_key, "UNIQUE": column.unique, "CHECK": column.checks,
-        "generated column": column.generated is not None,
-    }
-    for label, used in unsupported.items():
-        if used: raise SQLError(f"unsupported constraint: {label}")
+    if column.generated is not None: raise SQLError("unsupported constraint: generated column")
     if column.default is None: return
     if not is_constant(column.default): raise SQLError(f"default value of column [{column.name}] is not constant")
     evaluate(bind(column.default, None))
 
 
 def target(table: Table, table_name: str, name: str) -> int:
-    if (position := table.position(name)) is not None: return position
-    if fold(name) in ROWID_NAMES: raise SQLError("unsupported insert into rowid")
+    if (position := table.position(name)) is not None: return ROWID if position == table.rowid_column else position
+    if fold(name) in ROWID_NAMES: return ROWID
     raise SQLError(f"table {table_name} has no column named {name}")
 
 
-def build_row(table: Table, given: dict[int, Expr]) -> Record:
-    values = []
+def assign(positions: list[int], exprs: list[Expr]) -> dict[int, Expr]:
+    given: dict[int, Expr] = {}
+    for position, expr in zip(positions, exprs, strict=True):
+        if position == ROWID: given[position] = expr
+        else: given.setdefault(position, expr)
+    return given
+
+
+def new_rowid(expr: Expr | None, last: int | None) -> int:
+    if expr is None or (value := evaluate(expr)) is None:
+        if last == MAX_INT: raise SQLError("database or disk is full")
+        return 1 if last is None else last + 1
+    if isinstance(number := apply_affinity(value, Affinity.INTEGER), int): return number
+    raise SQLError("datatype mismatch")
+
+
+def build_row(table: Table, rowid: int, given: dict[int, Expr]) -> Record:
+    values: list[Value] = []
     for position, column in enumerate(table.columns):
+        if position == table.rowid_column: values.append(rowid); continue
         expr = given[position] if position in given else bind(column.default or Literal(None), None)
-        if (value := apply_affinity(evaluate(expr), table.affinities[position])) is None and column.not_null:
+        value = apply_affinity(evaluate(expr), table.affinities[position])
+        if value is None and (column.not_null or column.primary_key):
             raise SQLError(f"NOT NULL constraint failed: {table.name}.{column.name}")
         values.append(value)
+    for label, check in table.checks:
+        if truth(evaluate(check, (rowid, *values))) is False: raise SQLError(f"CHECK constraint failed: {label}")
     return tuple(values)
+
+
+def unique_error(table: Table, column_name: str) -> SQLError:
+    return SQLError(f"UNIQUE constraint failed: {table.name}.{column_name}")
+
+
+def add_keys(table: Table, seen: dict[int, set[Value]], values: Record) -> None:
+    for position, keys in seen.items():
+        if (key := collate(values[position], table.collations[position])) is None: continue
+        if key in keys: raise unique_error(table, table.columns[position].name)
+        keys.add(key)
 
 
 class Database:
@@ -61,20 +89,36 @@ class Database:
         for column in statement.columns:
             if (name := fold(column.name)) in seen: raise SQLError(f"duplicate column name: {column.name}")
             seen.add(name); check_column(column)
-        self.tables[key] = Table(statement.name, statement.columns)
+        if sum(column.primary_key for column in statement.columns) > 1:
+            raise SQLError(f'table "{statement.name}" has more than one primary key')
+        table = Table(statement.name, statement.columns)
+        table.checks = [(check.label, bind(check.expr, table)) for column in statement.columns for check in column.checks]
+        self.tables[key] = table
 
     def insert(self, statement: Insert) -> None:
         table = self.table(statement.table)
-        positions = [target(table, statement.table, name) for name in statement.columns] or list(range(len(table.columns)))
+        names = statement.columns or tuple(column.name for column in table.columns)
+        positions = [target(table, statement.table, name) for name in names]
         bound_rows = [[bind(expr, None) for expr in row] for row in statement.rows]
         if (count := len(bound_rows[0])) != len(positions):
             if statement.columns: raise SQLError(f"{count} values for {len(positions)} columns")
             raise SQLError(f"table {statement.table} has {len(positions)} columns but {count} values were supplied")
-        rows = []
+        existing = dict(table.scan())
+        seen: dict[int, set[Value]] = {
+            position: set() for position, column in enumerate(table.columns)
+            if (column.unique or column.primary_key) and position != table.rowid_column
+        }
+        for values in existing.values(): add_keys(table, seen, values)
+        last = max(existing, default=None)
+        rows: dict[int, Record] = {}
         for exprs in bound_rows:
-            given: dict[int, Expr] = {}
-            for position, expr in zip(positions, exprs, strict=True): given.setdefault(position, expr)
-            rows.append(build_row(table, given))
+            given = assign(positions, exprs)
+            rowid = new_rowid(given.get(ROWID), last)
+            values = build_row(table, rowid, given)
+            if rowid in existing or rowid in rows:
+                raise unique_error(table, "rowid" if table.rowid_column is None else table.columns[table.rowid_column].name)
+            add_keys(table, seen, values)
+            rows[rowid] = values; last = rowid if last is None else max(last, rowid)
         table.insert(rows)
 
     def select(self, statement: Select) -> Rows:

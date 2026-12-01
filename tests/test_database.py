@@ -98,8 +98,21 @@ class InsertTest(DatabaseTestCase):
                 database.execute(sql)
         self.assertEqual(database.execute("SELECT * FROM t"), [])
 
+    def test_rowid(self):
+        for sql in [
+            "INSERT INTO t(rowid) VALUES (9), (NULL), (-1), (NULL)", "INSERT INTO t(oid, a) VALUES ('7', 1)",
+            "INSERT INTO t(_rowid_) VALUES (8.0)", "INSERT INTO t(rowid, rowid) VALUES (5, 6)",
+            "INSERT INTO t(rowid) VALUES (1)", "INSERT INTO t(rowid) VALUES (9), (9)", "INSERT INTO t(rowid) VALUES (1.5)",
+            "INSERT INTO t(rowid) VALUES ('a')", "INSERT INTO t(rowid) VALUES (x'31')",
+            "INSERT INTO t(rowid) VALUES (-9223372036854775808.0)",
+        ]:
+            self.assert_like_sqlite(sql)
+
+    def test_largest_rowid(self):
+        database = self.database(["CREATE TABLE t(a)", "INSERT INTO t(rowid) VALUES (9223372036854775807)"])
+        with self.assertRaisesRegex(SQLError, "database or disk is full"): database.execute("INSERT INTO t VALUES (1)")
+
     def test_unsupported(self):
-        self.assert_error("INSERT INTO t(rowid) VALUES (9)", "unsupported insert into rowid")
         self.assert_error("INSERT INTO t VALUES (?, 1)", "unsupported expression: Param")
 
 
@@ -164,6 +177,45 @@ class CollationTest(DatabaseTestCase):
             self.assert_like_sqlite(sql)
 
 
+class ConstraintTest(DatabaseTestCase):
+    setup = [
+        "CREATE TABLE t(id INTEGER PRIMARY KEY NOT NULL DEFAULT 7, name TEXT UNIQUE COLLATE nocase, "
+        "n INT CONSTRAINT positive CHECK (n > 0), m CHECK ( m < id + 100 ), u UNIQUE)",
+        "INSERT INTO t VALUES (5, 'a', 1, 1, 1), (2, 'b', 2, 2, NULL)",
+    ]
+
+    def test_insert(self):
+        for sql in [
+            "INSERT INTO t(name) VALUES ('c'), ('d')", "INSERT INTO t VALUES (NULL, NULL, NULL, NULL, NULL)",
+            "INSERT INTO t(id, u) VALUES (1, NULL), (9, NULL), (NULL, '1')", "INSERT INTO t(rowid, id) VALUES (20, 30)",
+            "INSERT INTO t(id, rowid) VALUES (20, 30)", "INSERT INTO t(id) VALUES ('11')",
+        ]:
+            self.assert_like_sqlite(sql)
+
+    def test_violations(self):
+        for sql in [
+            "INSERT INTO t(id) VALUES (5)", "INSERT INTO t(rowid) VALUES (2)", "INSERT INTO t(id) VALUES (8), (8)",
+            "INSERT INTO t(id) VALUES ('x')", "INSERT INTO t(name) VALUES ('A')", "INSERT INTO t(name) VALUES ('c'), ('C')",
+            "INSERT INTO t(u) VALUES (1.0)", "INSERT INTO t(n) VALUES (1), (0)", "INSERT INTO t(n) VALUES ('-1')",
+            "INSERT INTO t(m) VALUES (1000)",
+        ]:
+            self.assert_like_sqlite(sql)
+
+    def test_rows_are_returned_in_rowid_order(self):
+        self.assert_rows([("SELECT id, rowid FROM t", [(2, 2), (5, 5)])])
+
+    def test_primary_key_rejects_null(self):
+        for type_name in ["", "TEXT", "INT"]:
+            database = self.database([f"CREATE TABLE u(a {type_name} PRIMARY KEY)"])
+            with self.subTest(type_name=type_name), self.assertRaisesRegex(SQLError, "NOT NULL constraint failed: u.a"):
+                database.execute("INSERT INTO u VALUES (NULL)")
+
+    def test_create_errors(self):
+        for sql in ["CREATE TABLE u(a PRIMARY KEY, b PRIMARY KEY)", "CREATE TABLE u(a CHECK (x > 0))"]:
+            self.assert_like_sqlite(sql)
+        self.assert_error("CREATE TABLE u(a CHECK (?))", "unsupported expression: Param")
+
+
 class CreateTableTest(DatabaseTestCase):
     def test_create(self):
         for sql in [
@@ -179,11 +231,7 @@ class CreateTableTest(DatabaseTestCase):
         self.assertEqual(database.execute("SELECT * FROM u"), [(0, "abc", 1, -1)])
 
     def test_unsupported_constraints(self):
-        for constraint, label in [
-            ("PRIMARY KEY", "PRIMARY KEY"), ("UNIQUE", "UNIQUE"), ("CHECK (1)", "CHECK"),
-            ("AS (1)", "generated column"),
-        ]:
-            self.assert_error(f"CREATE TABLE u(a {constraint})", f"unsupported constraint: {label}")
+        self.assert_error("CREATE TABLE u(a AS (1))", "unsupported constraint: generated column")
 
     def test_unsupported_default(self):
         for default, message in [

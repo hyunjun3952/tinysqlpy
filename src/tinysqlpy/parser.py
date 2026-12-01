@@ -7,6 +7,7 @@ from .lexer import MAX_PARAM_NUMBER, Lexer, SQLError
 from .nodes import (
     Between,
     Binary,
+    Check,
     Collate,
     Column,
     ColumnDef,
@@ -208,6 +209,7 @@ class Parser:
 
     def column_def(self) -> ColumnDef:
         column = ColumnDef(self.name(), self.type_name())
+        constraint = None
         while True:
             match self.key(self.peek()):
                 case K.NOT:
@@ -218,14 +220,18 @@ class Parser:
                 case K.PRIMARY: self.advance(); self.expect(K.KEY); column.primary_key = True
                 case K.UNIQUE: self.advance(); column.unique = True
                 case K.DEFAULT: self.advance(); column.default = self.default_value()
-                case K.CONSTRAINT: self.advance(); self.name()
-                case K.CHECK: self.advance(); column.checks += (self.wrapped(),)
+                case K.CONSTRAINT: self.advance(); constraint = self.name()
+                case K.CHECK: self.advance(); column.checks += (self.check(constraint),)
                 case K.COLLATE: self.advance(); column.collation = self.collation_name()
                 case K.REFERENCES: self.advance(); column.references += (self.foreign_key(),)
                 case K.DEFERRABLE: self.defer_clause(column, negated=False)
                 case K.GENERATED: self.advance(); self.expect(K.ALWAYS); self.expect(K.AS); self.generated(column)
                 case K.AS: self.advance(); self.generated(column)
                 case _: return column
+
+    def check(self, name: str | None) -> Check:
+        start = self.pos + 1; expr = self.wrapped()
+        return Check(expr, name or self.src[self.tokens[start].start:self.tokens[self.pos - 2].end])
 
     def collation_name(self) -> str:
         if not (self.is_word() or self.peek().kind is T.STR): raise self.error()
