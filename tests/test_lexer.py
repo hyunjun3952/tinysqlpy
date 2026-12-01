@@ -1,5 +1,7 @@
+import random
 import re
 import unittest
+from unittest.mock import patch
 
 from tinysqlpy.errors import SQLError
 from tinysqlpy.keywords import Keyword
@@ -219,6 +221,23 @@ class OperatorTest(LexerTestCase):
     def test_unknown_characters(self):
         for sql in ["!", "! =", "^", "{", "]", "#", "\\", "\x00"]:
             self.assert_unrecognized(sql, sql[0])
+
+
+class FastPathTest(unittest.TestCase):
+    def outcome(self, sql):
+        try: return Lexer(sql).tokenize()
+        except SQLError as error: return str(error)
+
+    def test_matches_the_character_lexer(self):
+        pieces = [
+            "a", "x", "X", "e", "0", "9", "1" * 18, "'", '"', "`", "[", "]", ".", "=", "!", "<", ">", "-", "/", "*", "+",
+            "(", ")", ",", ";", "?", ":", "$", "_", " ", "\n", "﻿", "ü", "\udcff", "\x00", "--", "/*", "select",
+        ]
+        source = random.Random(1)
+        for _ in range(20_000):
+            sql = "".join(source.choices(pieces, k=source.randint(1, 8)))
+            with patch.object(Lexer, "simple_token", return_value=None): expected = self.outcome(sql)
+            self.assertEqual(self.outcome(sql), expected, repr(sql))
 
 
 if __name__ == "__main__":

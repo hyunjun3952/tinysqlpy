@@ -17,6 +17,12 @@ OPERATORS = {
     "(": TokenKind.LPAREN, ")": TokenKind.RPAREN, ",": TokenKind.COMMA, ".": TokenKind.DOT, ";": TokenKind.SEMICOLON,
 }
 MAX_PARAM_NUMBER = 32766
+IDENT_TAIL = r"[0-9A-Za-z_$\x80-\U0010ffff]"
+SIMPLE_TOKEN = re.compile(
+    r"[ \t\n\f\r﻿]*(?:"
+    rf"([A-WYZa-wyz_]{IDENT_TAIL}*|[xX](?:{IDENT_TAIL}+|(?!')))"
+    rf"|([0-9]{{1,18}})(?!\.|{IDENT_TAIL})|('[^']*')(?!')|([(),;*+]|=(?!=)))"
+)
 
 
 class Lexer:
@@ -49,11 +55,15 @@ class Lexer:
                     if self.peek() is not None: self.pos += 2
                 case _: return
 
+    @staticmethod
+    def word_kind(word: str) -> tuple[TokenKind, Keyword | None]:
+        if (keyword := lookup(word)) is not None: return TokenKind.KEYWORD, keyword
+        return TokenKind.IDENT, None
+
     def ident_or_keyword(self) -> tuple[TokenKind, Keyword | None]:
         start = self.pos
         while self.is_ident_char(self.peek()): self.pos += 1
-        if (keyword := lookup(self.src[start:self.pos])) is not None: return TokenKind.KEYWORD, keyword
-        return TokenKind.IDENT, None
+        return self.word_kind(self.src[start:self.pos])
 
     def unrecognized(self, start: int) -> SQLError: return SQLError(f'unrecognized token: "{self.src[start:self.pos]}"')
 
@@ -133,9 +143,21 @@ class Lexer:
             case _ if self.is_ident_char(c): return self.ident_or_keyword()
             case _: return self.operator(), None
 
+    def simple_token(self) -> Token | None:
+        if not (found := SIMPLE_TOKEN.match(self.src, self.pos)): return None
+        group = cast(int, found.lastindex)
+        text, start, self.pos = found.group(group), found.start(group), found.end()
+        match group:
+            case 1: kind, value = self.word_kind(text)
+            case 2: kind, value = TokenKind.INTEGER, int(text)
+            case 3: kind, value = TokenKind.STR, text[1:-1]
+            case _: kind, value = OPERATORS[text], None
+        return Token(kind, start, self.pos, value)
+
     def tokenize(self) -> list[Token]:
-        tokens = []
+        tokens: list[Token] = []
         while True:
+            if (token := self.simple_token()) is not None: tokens.append(token); continue
             self.skip_trivia()
             start = self.pos
             if (c := self.peek()) is None: tokens.append(Token(TokenKind.EOF, start, start)); return tokens
