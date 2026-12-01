@@ -122,6 +122,7 @@ class Pager:
         if largest_root: raise SQLError("unsupported file format: auto-vacuum")
         if encoding not in (0, 1): raise SQLError("unsupported file format: only UTF-8 is supported")
         if not size or counter != struct.unpack_from(">I", header, 92)[0]: size = length // page_size
+        if size > length // page_size: raise malformed()
         self.page_size, self.usable = page_size, page_size - reserved
         self.size = self.committed = size
 

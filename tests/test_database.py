@@ -522,7 +522,7 @@ class JournalTest(FileTestCase):
 
     def test_incomplete_journals_are_removed(self):
         self.file_database(["CREATE TABLE t(a)", "INSERT INTO t VALUES (1)"]).close()
-        sizes = (1).to_bytes(4) + (512).to_bytes(4) + (4096).to_bytes(4)
+        sizes = (2).to_bytes(4) + (512).to_bytes(4) + (4096).to_bytes(4)
         header = (JOURNAL_MAGIC + (1).to_bytes(4) + bytes(4) + sizes).ljust(512, b"\x00")
         with open(self.path, "rb") as file: content = file.read()
         for journal in [b"", b"x", bytes(512), JOURNAL_MAGIC, header[:28] + bytes(484), header + bytes(100)]:
