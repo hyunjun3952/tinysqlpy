@@ -1,6 +1,6 @@
 import struct
-from bisect import bisect_left
-from collections.abc import Iterator
+from bisect import bisect_left, bisect_right
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from itertools import accumulate
 from operator import itemgetter, sub
@@ -15,6 +15,7 @@ MAX_DEPTH = 20
 PARSED_BYTES = 1 << 20
 
 type Entry = tuple[int, bytes]
+type Change = tuple[int, bytes | None]
 
 
 @dataclass
@@ -78,9 +79,9 @@ class BTree:
         while not node.leaf: _, node = self.child(node, len(node.entries) - 1, depth := depth + 1)
         return node.entries[-1][0] if node.entries else None
 
-    def put(self, rowid: int, payload: bytes) -> None: self.change_root(rowid, payload)
+    def put(self, rowid: int, payload: bytes) -> None: self.change_many({rowid: payload})
 
-    def delete(self, rowid: int) -> None: self.change_root(rowid, None)
+    def delete(self, rowid: int) -> None: self.change_many({rowid: None})
 
     def destroy(self) -> None:
         pages: set[int] = set()
@@ -222,22 +223,29 @@ class BTree:
         parent.entries[first:end] = self.spread(node, numbers, parent.entries[end - 1][0])
         return True
 
-    def change(self, node: Node, rowid: int, payload: bytes | None, depth: int) -> bool:
-        index = search(node, rowid)
+    def change(self, node: Node, items: list[Change], start: int, limit: int, depth: int) -> tuple[bool, int]:
         if not node.leaf:
+            index = search(node, items[start][0])
             number, child = self.child(node, index, depth + 1)
-            if not self.change(child, rowid, payload, depth + 1): return False
-            if self.balance(node, index, child, depth + 1): return True
+            changed, end = self.change(child, items, start, min(limit, node.entries[index][0]), depth + 1)
+            if not changed: return False, end
+            if self.balance(node, index, child, depth + 1): return True, end
             self.store(number, child)
-            return False
-        found = index < len(node.entries) and node.entries[index][0] == rowid
-        if found: self.free_overflow(node.entries[index][1])
-        node.entries[index:index + found] = [] if payload is None else [(rowid, self.make_cell(rowid, payload))]
-        return True
+            return False, end
+        end = bisect_right(items, limit, lo=start, key=itemgetter(0))
+        for rowid, payload in items[start:end]:
+            index = search(node, rowid)
+            found = index < len(node.entries) and node.entries[index][0] == rowid
+            if found: self.free_overflow(node.entries[index][1])
+            node.entries[index:index + found] = [] if payload is None else [(rowid, self.make_cell(rowid, payload))]
+        return True, end
 
-    def change_root(self, rowid: int, payload: bytes | None) -> None:
-        root = self.load(self.root, MAX_INT, 0)
-        if self.change(root, rowid, payload, 0) or len(root.entries) == 1: self.store_root(root)
+    def change_many(self, changes: Mapping[int, bytes | None]) -> None:
+        items, start = sorted(changes.items(), key=itemgetter(0)), 0
+        while start < len(items):
+            root = self.load(self.root, MAX_INT, 0)
+            changed, start = self.change(root, items, start, MAX_INT, 0)
+            if changed or len(root.entries) == 1: self.store_root(root)
 
     def store_root(self, node: Node) -> None:
         if not node.leaf and len(node.entries) == 1:

@@ -56,6 +56,12 @@ class BTreeTestCase(unittest.TestCase):
             tree.delete(rowid); expected.pop(rowid, None); return
         tree.put(rowid, encode_record((value,))); expected[rowid] = value
 
+    def change_many(self, tree, expected, batch):
+        tree.change_many({rowid: None if value is None else encode_record((value,)) for rowid, value in batch.items()})
+        for rowid, value in batch.items():
+            if value is None: expected.pop(rowid, None)
+            else: expected[rowid] = value
+
 
 class RandomChangeTest(BTreeTestCase):
     def test_random_changes(self):
@@ -80,6 +86,53 @@ class RandomChangeTest(BTreeTestCase):
                 self.assert_lookups(tree, expected, range(-steps, steps + 1, 97))
                 pager.commit(); pager.close()
                 self.assert_file({})
+
+    def test_random_batches(self):
+        for page_size, rounds, largest in [(512, 40, 40), (512, 25, 2000), (1024, 25, 600), (65536, 8, 150_000)]:
+            with self.subTest(page_size=page_size, largest=largest):
+                self.create(page_size)
+                source = random.Random(page_size + largest)
+                expected: Blobs = {}
+                pager = self.pager()
+                tree = BTree(pager, ROOT)
+                for step in range(rounds):
+                    count = source.choice((1, 2, 30, 300 if largest < 100_000 else 40))
+                    deleting = 0.2 if step < rounds // 2 else 0.8
+                    chosen = [*source.sample(range(-2000, 2000), count), *source.sample(list(expected), len(expected) // 3)]
+                    batch = {
+                        rowid: None if source.random() < deleting else source.randbytes(source.randint(0, largest))
+                        for rowid in chosen
+                    }
+                    self.change_many(tree, expected, batch)
+                    pager.commit()
+                    self.assert_file(expected)
+                    self.assert_lookups(tree, expected, range(-2000, 2000, 97))
+                self.change_many(tree, expected, dict.fromkeys(expected))
+                pager.commit(); pager.close()
+                self.assert_file({})
+
+    def test_large_batches(self):
+        for name, rowids in [("dense", range(5000)), ("extremes", [MAX_INT, 0, MIN_INT, -1, 1])]:
+            with self.subTest(name=name):
+                pager = Pager()
+                BTree.create(pager)
+                for tree in (BTree.create(pager), BTree(pager, 1)):
+                    expected: Blobs = {}
+                    self.change_many(tree, expected, dict.fromkeys(rowids, b"x" * 300))
+                    self.assertEqual(self.rows(tree), expected)
+                    self.change_many(tree, expected, dict.fromkeys([*rowids][::2]))
+                    self.assertEqual(self.rows(tree), expected)
+                    self.change_many(tree, expected, dict.fromkeys(rowids))
+                    self.assertEqual(self.rows(tree), {})
+                self.assertEqual(pager.header(FREE_COUNT), pager.size - 2)
+
+    def test_batch_stays_inside_a_damaged_key_range(self):
+        pager = Pager()
+        BTree.create(pager)
+        tree, first, second = (BTree.create(pager) for _ in range(3))
+        tree.store(tree.root, Node(False, [(50, first.root.to_bytes(4)), (MAX_INT, second.root.to_bytes(4))]))
+        items: list[tuple[int, bytes | None]] = [(rowid, bytes(1500)) for rowid in (5, 20)]
+        self.assertEqual(tree.change(tree.load(tree.root, 10, 1), items, 0, 10, 1), (False, 1))
 
     def test_ordered_changes(self):
         for name, rowids in [("ascending", range(3000)), ("descending", range(3000, 0, -1))]:

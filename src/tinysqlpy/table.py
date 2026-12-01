@@ -55,10 +55,9 @@ class Table:
         return tuple(values)
 
     def insert(self, rows: dict[int, Record]) -> None:
-        for rowid, values in rows.items(): self.tree.put(rowid, self.encode(values))
+        self.tree.change_many({rowid: self.encode(values) for rowid, values in rows.items()})
 
-    def delete(self, rowids: Iterable[int]) -> None:
-        for rowid in rowids: self.tree.delete(rowid)
+    def delete(self, rowids: Iterable[int]) -> None: self.tree.change_many(dict.fromkeys(rowids))
 
     def is_rowid(self, index: int) -> bool: return index == 0 or index - 1 == self.rowid_column
 
