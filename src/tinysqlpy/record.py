@@ -9,6 +9,7 @@ FIXED_SIZES = (0, 1, 2, 3, 4, 6, 8, 8, 0, 0)
 
 
 def encode_varint(number: int) -> bytes:
+    if 0 <= number < 0x80: return bytes((number,))
     if (number := number & (1 << 64) - 1) >= 1 << 56:
         return bytes(0x80 | number >> shift & 0x7f for shift in range(57, 7, -7)) + bytes((number & 0xff,))
     shifts = range(7 * ((max(number.bit_length(), 1) - 1) // 7), 0, -7)
