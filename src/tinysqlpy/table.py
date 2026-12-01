@@ -21,6 +21,10 @@ class Table:
             position for position, column in enumerate(columns)
             if column.primary_key and (column.type_name or "").strip("\"'`[]").upper() == "INTEGER"
         ), None)
+        self.unique_positions = tuple(
+            position for position, column in enumerate(columns)
+            if (column.unique or column.primary_key) and position != self.rowid_column
+        )
         self.stored = tuple(
             position for position, column in enumerate(columns) if column.generated is None or column.stored
         )
@@ -56,5 +60,14 @@ class Table:
     def delete(self, rowids: Iterable[int]) -> None:
         for rowid in rowids: self.tree.delete(rowid)
 
-    def scan(self) -> Iterator[tuple[int, Record]]:
-        for rowid, payload in self.tree.scan(): yield rowid, self.decode(rowid, payload)
+    def is_rowid(self, index: int) -> bool: return index == 0 or index - 1 == self.rowid_column
+
+    def __contains__(self, rowid: int) -> bool: return self.tree.find(rowid) is not None
+
+    def last_rowid(self) -> int | None: return self.tree.last()
+
+    def scan(self, key: int | None = None) -> Iterator[tuple[int, Record]]:
+        if key is None:
+            for rowid, payload in self.tree.scan(): yield rowid, self.decode(rowid, payload)
+            return
+        if (payload := self.tree.find(key)) is not None: yield key, self.decode(key, payload)

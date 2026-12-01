@@ -45,6 +45,12 @@ class BTreeTestCase(unittest.TestCase):
         self.assertEqual(check, [("ok",)])
         self.assertEqual(rows, sorted(expected.items()))
 
+    def assert_lookups(self, tree, expected, rowids):
+        self.assertEqual(tree.last(), max(expected, default=None))
+        for rowid in [*rowids, *list(expected)[::11]]:
+            payload = tree.find(rowid)
+            self.assertEqual(None if payload is None else decode_record(payload)[0], expected.get(rowid), rowid)
+
     def change(self, tree, expected, rowid, value):
         if value is None:
             tree.delete(rowid); expected.pop(rowid, None); return
@@ -69,7 +75,9 @@ class RandomChangeTest(BTreeTestCase):
                     pager.commit()
                     self.assert_file(expected)
                     self.assertEqual(self.rows(tree), expected)
+                    self.assert_lookups(tree, expected, range(-steps, steps + 1, 7))
                 for rowid in list(expected): self.change(tree, expected, rowid, None)
+                self.assert_lookups(tree, expected, range(-steps, steps + 1, 97))
                 pager.commit(); pager.close()
                 self.assert_file({})
 
@@ -144,6 +152,15 @@ class SharedPageTest(unittest.TestCase):
         child = leaf.root.to_bytes(4)
         tree.store(tree.root, Node(False, [(1, child), (MAX_INT, child)]))
         for name, action in [("scan", lambda: list(tree.scan())), ("destroy", tree.destroy)]:
+            with self.subTest(name=name), self.assertRaisesRegex(SQLError, "malformed"): action()
+
+    def test_child_merged_with_itself(self):
+        pager = Pager()
+        BTree.create(pager)
+        tree, leaf, other = BTree.create(pager), BTree.create(pager), BTree.create(pager)
+        child = leaf.root.to_bytes(4)
+        tree.store(tree.root, Node(False, [(10, child), (20, child), (MAX_INT, other.root.to_bytes(4))]))
+        for name, action in [("put", lambda: tree.put(1, b"x")), ("delete", lambda: tree.delete(15))]:
             with self.subTest(name=name), self.assertRaisesRegex(SQLError, "malformed"): action()
 
     def test_overflow_page_reached_twice(self):

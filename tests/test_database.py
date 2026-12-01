@@ -967,6 +967,33 @@ class DeleteTest(DatabaseTestCase):
         ])
 
 
+class RowidLookupTest(DatabaseTestCase):
+    setup = ["CREATE TABLE t(id INTEGER PRIMARY KEY, a)", "INSERT INTO t VALUES (-1, 5), (2, 6), (3, NULL), (9, 8)"]
+
+    def test_select(self):
+        for where in [
+            "id = 2", "2 = id", "t.rowid = 2", "_rowid_ = +9", "oid = -1", "id = 4", "id = 2 AND a > 0", "id = 2 AND a < 0",
+            "a > 0 AND oid = 2", "id = 2 AND id = 3", "id = 2 OR id = 3", "id = '2'", "id = 2.0", "id = 2.5", "id = NULL",
+            "id = a", "id = 9223372036854775807", "NOT id = 2",
+        ]:
+            self.assert_like_sqlite(f"SELECT * FROM t WHERE {where}")
+
+    def test_changes(self):
+        for sql in [
+            "UPDATE t SET a = 0 WHERE id = 2", "UPDATE t SET a = 0 WHERE id = 4", "UPDATE t SET id = 7 WHERE id = 2",
+            "UPDATE t SET id = 3 WHERE id = 2", "DELETE FROM t WHERE id = 2", "DELETE FROM t WHERE id = 2 AND a = 0",
+            "INSERT INTO t VALUES (3, 0)", "INSERT INTO t VALUES (4, 0), (4, 1)", "INSERT INTO t(a) VALUES (0), (1)",
+        ]:
+            self.assert_like_sqlite(sql)
+
+    def test_unique_column(self):
+        setup = ["CREATE TABLE t(id INTEGER PRIMARY KEY, u UNIQUE)", "INSERT INTO t VALUES (1, 'a'), (2, 'b')"]
+        database = self.database(setup)
+        for sql in ["UPDATE t SET u = 'a' WHERE id = 2", "INSERT INTO t VALUES (3, 'b')"]:
+            with self.subTest(sql=sql), self.assertRaisesRegex(SQLError, "UNIQUE constraint failed: t.u"): database.execute(sql)
+        self.assertEqual(database.execute("SELECT * FROM t"), [(1, "a"), (2, "b")])
+
+
 class DropTableTest(DatabaseTestCase):
     def test_drop(self):
         for sql in ["DROP TABLE t", "drop table if exists T;"]:

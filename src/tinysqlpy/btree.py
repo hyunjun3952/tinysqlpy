@@ -36,6 +36,10 @@ def weight(node: Node, entry: Entry) -> int:
     return len(entry[1]) + 2 + (0 if node.leaf else len(encode_varint(entry[0])))
 
 
+def search(node: Node, rowid: int) -> int:
+    return bisect_left(node.entries, rowid, hi=len(node.entries) - (not node.leaf), key=lambda entry: entry[0])
+
+
 def visit(number: int, seen: set[int]) -> int:
     if number in seen: raise malformed()
     seen.add(number)
@@ -58,6 +62,17 @@ class BTree:
         for key, value in node.entries:
             if node.leaf: yield key, self.payload(value)
             else: yield from self.walk(int.from_bytes(value), depth + 1, seen)
+
+    def find(self, rowid: int) -> bytes | None:
+        node, depth = self.load(self.root, MAX_INT, 0), 0
+        while not node.leaf: _, node = self.child(node, search(node, rowid), depth := depth + 1)
+        if (index := search(node, rowid)) == len(node.entries) or node.entries[index][0] != rowid: return None
+        return self.payload(node.entries[index][1])
+
+    def last(self) -> int | None:
+        node, depth = self.load(self.root, MAX_INT, 0), 0
+        while not node.leaf: _, node = self.child(node, len(node.entries) - 1, depth := depth + 1)
+        return node.entries[-1][0] if node.entries else None
 
     def put(self, rowid: int, payload: bytes) -> None: self.change_root(rowid, payload)
 
@@ -181,7 +196,7 @@ class BTree:
         if len(parent.entries) > 1:
             other = index - 1 if index else 1
             sibling_number, sibling = self.child(parent, other, depth)
-            if sibling.leaf != node.leaf: raise malformed()
+            if sibling.leaf != node.leaf or sibling_number == number: raise malformed()
             left, right = (sibling, node) if other < index else (node, sibling)
             first, node = min(index, other), Node(node.leaf, left.entries + right.entries)
             numbers = [sibling_number, number] if other < index else [number, sibling_number]
@@ -189,7 +204,7 @@ class BTree:
         parent.entries[first:end] = self.spread(node, numbers, parent.entries[end - 1][0])
 
     def change(self, node: Node, rowid: int, payload: bytes | None, depth: int) -> None:
-        index = bisect_left(node.entries, rowid, hi=len(node.entries) - (not node.leaf), key=lambda entry: entry[0])
+        index = search(node, rowid)
         if not node.leaf:
             _, child = self.child(node, index, depth + 1)
             self.change(child, rowid, payload, depth + 1)

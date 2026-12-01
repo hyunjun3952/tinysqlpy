@@ -19,8 +19,11 @@ from .evaluator import (
     sort_key,
     truth,
 )
+from .keywords import Keyword as K
 from .nodes import (
     Affinity,
+    Binary,
+    BoundColumn,
     Collate,
     Column,
     CreateTable,
@@ -134,10 +137,8 @@ def remove_keys(table: Table, seen: dict[int, set[Value]], values: Record) -> No
 
 
 def unique_keys(table: Table, rows: Iterable[Record]) -> dict[int, set[Value]]:
-    seen: dict[int, set[Value]] = {
-        position: set() for position, column in enumerate(table.columns)
-        if (column.unique or column.primary_key) and position != table.rowid_column
-    }
+    seen: dict[int, set[Value]] = {position: set() for position in table.unique_positions}
+    if not seen: return seen
     for values in rows: add_keys(table, seen, values)
     return seen
 
@@ -149,11 +150,20 @@ def bind_optional(node: Expr | None, table: Table | None, aliases: dict[str, Exp
 def matches(where: Expr | None, row: Record) -> bool: return where is None or truth(evaluate(where, row)) is True
 
 
-def column_number(node: Expr) -> int | None:
+def integer_literal(node: Expr) -> int | None:
     match node:
         case Literal(int() as number): return number
-        case Unary(T.PLUS, operand): return column_number(operand)
-        case Unary(T.MINUS, operand): return None if (number := column_number(operand)) is None else -number
+        case Unary(T.PLUS, operand): return integer_literal(operand)
+        case Unary(T.MINUS, operand): return None if (number := integer_literal(operand)) is None else -number
+        case _: return None
+
+
+def rowid_key(where: Expr | None, table: Table) -> int | None:
+    match where:
+        case Binary(K.AND, left, right):
+            return rowid_key(right, table) if (key := rowid_key(left, table)) is None else key
+        case Binary(T.EQ, BoundColumn(index), other) | Binary(T.EQ, other, BoundColumn(index)) if table.is_rowid(index):
+            return integer_literal(other)
         case _: return None
 
 
@@ -168,7 +178,7 @@ def bind_order(node: Expr, term: int, table: Table | None, results: list[Expr], 
         case Collate(operand, name): return Collate(bind_order(operand, term, table, results, aliases), find_collation(name))
         case Column((name,)) if alias := aliases.get(fold(name)): return alias
         case _: pass
-    if (number := column_number(node)) is None: return bind(node, table, aliases)
+    if (number := integer_literal(node)) is None: return bind(node, table, aliases)
     if 1 <= number <= len(results): return results[number - 1]
     raise SQLError(f"{ordinal(term)} ORDER BY term out of range - should be between 1 and {len(results)}")
 
@@ -302,15 +312,14 @@ class Database:
         if (count := len(bound_rows[0])) != len(positions):
             if statement.columns: raise SQLError(f"{count} values for {len(positions)} columns")
             raise SQLError(f"table {statement.table} has {len(positions)} columns but {count} values were supplied")
-        existing = dict(table.scan())
-        seen = unique_keys(table, existing.values())
-        last = max(existing, default=None)
+        seen = unique_keys(table, (values for _, values in table.scan()))
+        last = table.last_rowid()
         rows: dict[int, Record] = {}
         for exprs in bound_rows:
             given = assign(positions, exprs)
-            rowid = new_rowid(given.pop(ROWID, None), last, existing, rows)
+            rowid = new_rowid(given.pop(ROWID, None), last, table, rows)
             _, values = build_row(table, rowid, table.defaults, given)
-            if rowid in existing or rowid in rows: raise rowid_error(table)
+            if rowid in table or rowid in rows: raise rowid_error(table)
             add_keys(table, seen, values)
             rows[rowid] = values; last = rowid if last is None else max(last, rowid)
         table.insert(rows)
@@ -322,7 +331,8 @@ class Database:
             for name, expr in statement.assignments
         }
         where = bind_optional(statement.where, table)
-        rows = dict(table.scan())
+        narrow = ROWID not in changes and not table.unique_positions
+        rows = dict(table.scan(rowid_key(where, table) if narrow else None))
         matched = {rowid: values for rowid, values in rows.items() if matches(where, (rowid, *values))}
         rowids, seen = set(rows), unique_keys(table, rows.values())
         updated: dict[int, Record] = {}
@@ -337,7 +347,8 @@ class Database:
     def delete(self, statement: Delete) -> None:
         table = self.writable(statement.table)
         where = bind_optional(statement.where, table)
-        table.delete([rowid for rowid, values in table.scan() if matches(where, (rowid, *values))])
+        rows = table.scan(rowid_key(where, table))
+        table.delete([rowid for rowid, values in rows if matches(where, (rowid, *values))])
 
     def select(self, statement: Select) -> Rows:
         table = None if statement.table is None else self.table(statement.table)
@@ -356,7 +367,7 @@ class Database:
             for number, term in enumerate(statement.order_by, 1)
         ]
         limit, offset = bind_optional(statement.limit, None), bind_optional(statement.offset, None)
-        source = [()] if table is None else ((rowid, *values) for rowid, values in table.scan())
+        source = [()] if table is None else ((rowid, *values) for rowid, values in table.scan(rowid_key(where, table)))
         rows: list[Record] = [row for row in source if matches(where, row)]
         for term, expr in reversed(order): sort_rows(rows, term, expr)
         return [tuple(evaluate(result, row) for result in results) for row in limit_rows(rows, limit, offset)]
