@@ -75,6 +75,9 @@ def recover(path: str, file: IO[bytes]) -> None:
     os.remove(path); sync_directory(path)
 
 
+def read_only() -> SQLError: return SQLError("attempt to write a readonly database")
+
+
 def new_header(page_size: int) -> bytes:
     header = bytearray(page_size)
     struct.pack_into(">16sH6B", header, 0, MAGIC, page_size % 65535, 1, 1, 0, 64, 32, 32)
@@ -84,6 +87,7 @@ def new_header(page_size: int) -> bytes:
 def open_file(path: str, create: bool) -> IO[bytes]:
     try:
         try: return open(path, "r+b")
+        except PermissionError: return open(path, "rb")
         except FileNotFoundError:
             if not create: raise
             return open(path, "x+b")
@@ -110,7 +114,9 @@ class Pager:
         self.size = self.committed = 0
         self.counter = b""
         try:
-            recover(f"{self.path}-journal", self.file)
+            journal = f"{self.path}-journal"
+            if self.file.writable(): recover(journal, self.file)
+            elif os.path.exists(journal): raise read_only()
             if not (length := self.file.seek(0, os.SEEK_END)): return
             self.file.seek(0)
             self.read_header(self.file.read(100), length)
@@ -225,6 +231,7 @@ class Pager:
         return number, page
 
     def save(self, file: IO[bytes]) -> None:
+        if not file.writable(): raise read_only()
         journal = f"{self.path}-journal"
         originals = [self.original(file, number) for number in sorted(self.dirty) if number <= self.committed]
         write_journal(journal, originals, self.committed, self.page_size)
