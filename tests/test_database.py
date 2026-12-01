@@ -420,6 +420,15 @@ class FileTest(FileTestCase):
         database.execute("UPDATE t SET b = 1")
         self.assertEqual(self.sqlite("SELECT hex(a) FROM t"), [[("EDB280",), ("EDA080FF",), ("80",)]])
 
+    def test_closed_database(self):
+        for path in (None, self.path):
+            database = Database(path)
+            database.execute("CREATE TABLE t(a)"); database.close(); database.close()
+            for sql in ["SELECT * FROM t", "INSERT INTO t VALUES (1)", "INSERT INTO t VALUES (1)"]:
+                with self.subTest(path=path, sql=sql), self.assertRaisesRegex(SQLError, "cannot operate on a closed database"):
+                    database.execute(sql)
+        self.assertEqual(self.sqlite("SELECT * FROM t"), [[]])
+
     def test_failed_statement_changes_nothing(self):
         database = self.file_database(["CREATE TABLE t(a UNIQUE)", "INSERT INTO t VALUES (1)"])
         with open(self.path, "rb") as file: before = file.read()
