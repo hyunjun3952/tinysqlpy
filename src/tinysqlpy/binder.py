@@ -1,8 +1,8 @@
 from .evaluator import evaluate, find_collation, fold
 from .keywords import Keyword as K
 from .lexer import SQLError
-from .nodes import Affinity, Between, Binary, BoundColumn, Collate, Column, Expr, In, Like, Literal, Param, Unary
-from .table import ROWID_NAMES, Table
+from .nodes import Between, Binary, BoundColumn, Collate, Column, Expr, In, Like, Literal, Param, Unary
+from .table import ROWID, ROWID_NAMES, Table
 from .tokens import QuoteKind
 
 MAX_EXPR_DEPTH = 250
@@ -22,7 +22,7 @@ def resolve(column: Column, table: Table | None, aliases: dict[str, Expr]) -> Ex
     *qualifier, name = [fold(part) for part in column.parts]
     if table is not None and qualifier in([], [fold(table.name)], ["main", fold(table.name)]):
         if (position := table.position(name)) is not None: return table.bound(position)
-        if name in ROWID_NAMES: return BoundColumn(0, Affinity.INTEGER)
+        if name in ROWID_NAMES: return table.bound(ROWID)
     if not qualifier:
         if alias := aliases.get(name): return alias
         if column.quote is QuoteKind.DOUBLE: return Literal(column.parts[0])
@@ -51,9 +51,9 @@ def is_constant(node: Expr) -> bool:
     raise unsupported(node)
 
 
-def column_indexes(node: Expr) -> set[int]:
-    if isinstance(node, BoundColumn): return {node.index}
-    return {index for part in children(node) for index in column_indexes(part)}
+def column_positions(node: Expr) -> set[int]:
+    if isinstance(node, BoundColumn): return {node.index - 1}
+    return {position for part in children(node) for position in column_positions(part)}
 
 
 def require_runnable(node: Expr) -> None:
@@ -61,7 +61,7 @@ def require_runnable(node: Expr) -> None:
         case Literal(): evaluate(node)
         case Binary(op): evaluate(Binary(op, Literal(0), Literal(0)))
         case Like(op, escape=escape):
-            if escape is not None and column_indexes(escape): escape = Literal(" ")
+            if escape is not None and column_positions(escape): escape = Literal(" ")
             evaluate(Like(op, Literal(None), Literal(None), escape))
         case _: pass
     for part in children(node): require_runnable(part)
