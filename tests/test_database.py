@@ -351,6 +351,20 @@ class FileTestCase(DatabaseTestCase):
             with self.subTest(sql=sql):
                 self.assertEqual(typed(database.execute(sql)), typed(expected))
 
+    def assert_script_like_sqlite(self, path, script):
+        if path and os.path.exists(path): os.remove(path)
+        database, reference = Database(path), sqlite3.connect(":memory:", isolation_level=None)
+        self.addCleanup(database.close); self.addCleanup(reference.close)
+        for sql in self.setup: database.execute(sql); reference.execute(sql)
+        for step, sql in enumerate(script):
+            with self.subTest(path=path, step=step, sql=sql):
+                try: expected = reference.execute(sql).fetchall()
+                except sqlite3.Error as error:
+                    with self.assertRaisesRegex(SQLError, f"^{re.escape(str(error))}$"): database.execute(sql)
+                else: self.assertEqual(database.execute(sql) or [], expected)
+                self.assertEqual(database.in_transaction, reference.in_transaction)
+        database.close()
+
 
 class FileTest(FileTestCase):
     statements = [
@@ -1008,20 +1022,6 @@ class TransactionTest(FileTestCase):
     setup = ["CREATE TABLE t(a INTEGER PRIMARY KEY, b CHECK (b > 0))", "INSERT INTO t VALUES (1, 1)"]
     everything = "SELECT rowid, * FROM t"
 
-    def assert_script_like_sqlite(self, path, script):
-        if path and os.path.exists(path): os.remove(path)
-        database, reference = Database(path), sqlite3.connect(":memory:", isolation_level=None)
-        self.addCleanup(database.close); self.addCleanup(reference.close)
-        for sql in self.setup: database.execute(sql); reference.execute(sql)
-        for step, sql in enumerate(script):
-            with self.subTest(path=path, step=step, sql=sql):
-                try: expected = reference.execute(sql).fetchall()
-                except sqlite3.Error as error:
-                    with self.assertRaisesRegex(SQLError, f"^{re.escape(str(error))}$"): database.execute(sql)
-                else: self.assertEqual(database.execute(sql) or [], expected)
-                self.assertEqual(database.in_transaction, reference.in_transaction)
-        database.close()
-
     def test_scripts(self):
         insert, everything = "INSERT INTO t VALUES (2, 2)", self.everything
         for script in [
@@ -1135,6 +1135,48 @@ class TransactionTest(FileTestCase):
         with open(f"{self.path}-journal", "wb") as file: file.write(JOURNAL_MAGIC)
         with self.assertRaisesRegex(SQLError, "database is locked"): database.execute("SELECT * FROM t")
         self.assertFalse(database.in_transaction)
+
+
+class UniqueKeyTest(FileTestCase):
+    setup = [
+        "CREATE TABLE t(id INTEGER PRIMARY KEY, u UNIQUE, n TEXT COLLATE nocase UNIQUE)",
+        "INSERT INTO t VALUES (1, 1, 'a'), (2, 2, 'b')",
+    ]
+
+    def test_keys_follow_every_change(self):
+        insert, everything = "INSERT INTO t VALUES", "SELECT * FROM t"
+        for script in [
+            [f"{insert} (3, 3, 'c'), (4, 1, 'd')", f"{insert} (3, 3, 'c')", f"{insert} (4, 3, 'd')", everything],
+            [
+                "UPDATE t SET u = 9 WHERE id = 1", f"{insert} (3, 1, 'c')", f"{insert} (4, 9, 'd')",
+                "UPDATE t SET u = 2 WHERE id = 3", everything,
+            ],
+            ["UPDATE t SET u = 5", f"{insert} (3, 5, 'c')", f"{insert} (4, 1, 'd')", everything],
+            [
+                f"{insert} (3, 3, 'c')", "DELETE FROM t WHERE id = 1", f"{insert} (1, 1, 'A')", f"{insert} (4, 2, 'd')",
+                "DELETE FROM t", f"{insert} (1, 2, 'b')", everything,
+            ],
+            [f"{insert} (3, 3, 'A')", "UPDATE t SET n = 'B' WHERE id = 1", "UPDATE t SET n = 'A' WHERE id = 1", everything],
+            [f"{insert} (3, NULL, NULL), (4, NULL, NULL)", "DELETE FROM t WHERE id = 3", f"{insert} (3, NULL, NULL)", everything],
+            ["BEGIN", f"{insert} (3, 3, 'c')", "ROLLBACK", f"{insert} (3, 3, 'c')", everything],
+            [
+                "BEGIN", f"{insert} (3, 3, 'c')", f"{insert} (4, 4, 'd'), (5, 3, 'e')", f"{insert} (4, 4, 'd')",
+                f"{insert} (5, 3, 'e')", "COMMIT", everything,
+            ],
+            [
+                f"{insert} (3, 3, 'c')", "UPDATE t SET id = id + 1", "UPDATE t SET id = id + 10",
+                f"{insert} (1, 1, 'd')", everything,
+            ],
+        ]:
+            for path in (None, self.path):
+                self.assert_script_like_sqlite(path, script)
+
+    def test_outside_changes_are_seen(self):
+        first = self.file_database([*self.setup, "INSERT INTO t VALUES (3, 3, 'c')"])
+        second = self.file_database(["INSERT INTO t VALUES (4, 4, 'd')", "DELETE FROM t WHERE id = 1"])
+        with self.assertRaisesRegex(SQLError, "UNIQUE constraint failed: t.u"): first.execute("INSERT INTO t VALUES (5, 4, 'e')")
+        first.execute("INSERT INTO t VALUES (5, 1, 'a')")
+        self.assertEqual([row[0] for row in second.execute("SELECT * FROM t") or []], [2, 3, 4, 5])
 
 
 class DropTableTest(DatabaseTestCase):

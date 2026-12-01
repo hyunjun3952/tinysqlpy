@@ -146,6 +146,12 @@ def unique_keys(table: Table, rows: Iterable[Record]) -> dict[int, set[Value]]:
     return seen
 
 
+def take_keys(table: Table) -> dict[int, set[Value]]:
+    if (seen := table.keys) is None: return unique_keys(table, (values for _, values in table.scan()))
+    table.keys = None
+    return seen
+
+
 def bind_optional(node: Expr | None, table: Table | None, aliases: dict[str, Expr] | None = None) -> Expr | None:
     return None if node is None else bind(node, table, aliases)
 
@@ -365,7 +371,7 @@ class Database:
         if (count := len(bound_rows[0])) != len(positions):
             if statement.columns: raise SQLError(f"{count} values for {len(positions)} columns")
             raise SQLError(f"table {statement.table} has {len(positions)} columns but {count} values were supplied")
-        seen = unique_keys(table, (values for _, values in table.scan()))
+        seen = take_keys(table)
         last = table.last_rowid()
         rows: dict[int, Record] = {}
         for exprs in bound_rows:
@@ -376,6 +382,7 @@ class Database:
             add_keys(table, seen, values)
             rows[rowid] = values; last = rowid if last is None else max(last, rowid)
         table.insert(rows)
+        table.keys = seen
 
     def update(self, statement: Update) -> None:
         table = self.writable(statement.table)
@@ -384,10 +391,9 @@ class Database:
             for name, expr in statement.assignments
         }
         where = bind_optional(statement.where, table)
-        narrow = ROWID not in changes and not table.unique_positions
-        rows = dict(table.scan(rowid_key(where, table) if narrow else None))
+        rows = dict(table.scan(None if ROWID in changes else rowid_key(where, table)))
         matched = {rowid: values for rowid, values in rows.items() if matches(where, (rowid, *values))}
-        rowids, seen = set(rows), unique_keys(table, rows.values())
+        rowids, seen = set(rows), take_keys(table)
         updated: dict[int, Record] = {}
         for rowid, old in matched.items():
             new_id, values = build_row(table, rowid, old, changes)
@@ -396,12 +402,18 @@ class Database:
             add_keys(table, seen, values)
             rowids.add(new_id); updated[new_id] = values
         table.delete(matched.keys() - updated); table.insert(updated)
+        table.keys = seen
 
     def delete(self, statement: Delete) -> None:
         table = self.writable(statement.table)
         where = bind_optional(statement.where, table)
         rows = table.scan(rowid_key(where, table))
-        table.delete([rowid for rowid, values in rows if matches(where, (rowid, *values))])
+        matched = {rowid: values for rowid, values in rows if matches(where, (rowid, *values))}
+        seen, table.keys = table.keys, None
+        table.delete(matched)
+        if seen is None: return
+        for values in matched.values(): remove_keys(table, seen, values)
+        table.keys = seen
 
     def select(self, statement: Select) -> Rows:
         table = None if statement.table is None else self.table(statement.table)

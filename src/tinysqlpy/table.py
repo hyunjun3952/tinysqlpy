@@ -5,7 +5,7 @@ from .errors import malformed
 from .evaluator import apply_affinity, column_affinity, evaluate, find_collation, fold
 from .nodes import Affinity, BoundColumn, ColumnDef, Expr
 from .record import decode_record, encode_record
-from .values import Record
+from .values import Record, Value
 
 ROWID_NAMES = {"rowid", "_rowid_", "oid"}
 ROWID = -1
@@ -32,6 +32,7 @@ class Table:
         self.generated: list[tuple[int, Expr]] = []
         self.checks: list[tuple[str, Expr]] = []
         self.read_only = False
+        self.keys: dict[int, set[Value]] | None = None
 
     def position(self, name: str) -> int | None: return self.positions.get(fold(name))
 
