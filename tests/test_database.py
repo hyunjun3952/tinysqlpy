@@ -4,6 +4,7 @@ import random
 import re
 import shutil
 import sqlite3
+import stat
 import tempfile
 import unittest
 from typing import override
@@ -488,6 +489,20 @@ class FileTest(FileTestCase):
         database = nested(300, self.file_database)
         nested(300, lambda: database.execute("INSERT INTO t VALUES (1, 1)"))
         self.assertEqual(database.execute("SELECT * FROM t"), [(1, 1)])
+
+    def test_read_only_file(self):
+        self.file_database(["CREATE TABLE t(a)", "INSERT INTO t VALUES (1)"]).close()
+        os.chmod(self.path, stat.S_IREAD)
+        self.addCleanup(os.chmod, self.path, stat.S_IREAD | stat.S_IWRITE)
+        database, journal = self.file_database(), f"{self.path}-journal"
+        for sql in ["INSERT INTO t VALUES (2)", "DROP TABLE t", "CREATE TABLE u(a)"]:
+            with self.subTest(sql=sql):
+                with self.assertRaisesRegex(SQLError, "attempt to write a readonly database"): database.execute(sql)
+                self.assertEqual(database.execute("SELECT * FROM t"), [(1,)])
+                self.assertFalse(os.path.exists(journal))
+        with open(journal, "wb") as file: file.write(b"hot")
+        with self.assertRaisesRegex(SQLError, "attempt to write a readonly database"): Database(self.path)
+        self.assertTrue(os.path.exists(journal))
 
     def test_failed_statement_changes_nothing(self):
         database = self.file_database(["CREATE TABLE t(a UNIQUE)", "INSERT INTO t VALUES (1)"])
