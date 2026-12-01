@@ -395,7 +395,7 @@ class Database:
             if new_id in rowids: raise rowid_error(table)
             add_keys(table, seen, values)
             rowids.add(new_id); updated[new_id] = values
-        table.delete(matched); table.insert(updated)
+        table.delete(matched.keys() - updated); table.insert(updated)
 
     def delete(self, statement: Delete) -> None:
         table = self.writable(statement.table)
