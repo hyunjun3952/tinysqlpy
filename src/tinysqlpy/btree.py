@@ -116,7 +116,9 @@ class BTree:
             remaining -= len(chunk); number = int.from_bytes(page[:4])
 
     def payload(self, cell: bytes) -> bytes:
-        return self.split_cell(cell)[1] + b"".join(chunk for _, chunk in self.overflow(cell))
+        size, local, _ = self.split_cell(cell)
+        if size == len(local): return local
+        return local + b"".join(chunk for _, chunk in self.overflow(cell))
 
     def free_overflow(self, cell: bytes) -> None:
         for number, _ in list(self.overflow(cell)): self.pager.free(number)
