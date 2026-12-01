@@ -28,18 +28,29 @@ def resolve(column: Column, table: Table | None, aliases: dict[str, Expr]) -> Ex
     raise SQLError(f"no such column: {'.'.join(column.parts)}")
 
 
+def children(node: Expr) -> tuple[Expr, ...]:
+    match node:
+        case Unary(_, operand) | Collate(operand): return (operand,)
+        case Binary(_, left, right): return (left, right)
+        case Between(operand, low, high): return (operand, low, high)
+        case In(operand, items): return (operand, *items)
+        case Like(_, operand, pattern, escape): return (operand, pattern) if escape is None else (operand, pattern, escape)
+        case _: return ()
+
+
 def is_constant(node: Expr) -> bool:
     match node:
         case Literal(): return True
         case Param(): return False
         case Column(): return truth_name(node, None) is not None
-        case Unary(_, operand) | Collate(operand): return is_constant(operand)
-        case Binary(_, left, right): return is_constant(left) and is_constant(right)
-        case Between(operand, low, high): return all(map(is_constant, (operand, low, high)))
-        case In(operand, items): return all(map(is_constant, (operand, *items)))
-        case Like(_, operand, pattern, escape):
-            return all(is_constant(part) for part in (operand, pattern, escape) if part is not None)
+        case _:
+            if parts := children(node): return all(map(is_constant, parts))
     raise unsupported(node)
+
+
+def column_indexes(node: Expr) -> set[int]:
+    if isinstance(node, BoundColumn): return {node.index}
+    return {index for part in children(node) for index in column_indexes(part)}
 
 
 def bind(node: Expr, table: Table | None, aliases: dict[str, Expr] | None = None) -> Expr:

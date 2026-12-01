@@ -216,6 +216,33 @@ class ConstraintTest(DatabaseTestCase):
         self.assert_error("CREATE TABLE u(a CHECK (?))", "unsupported expression: Param")
 
 
+class GeneratedColumnTest(DatabaseTestCase):
+    setup = [
+        "CREATE TABLE t(total INT AS (twice + a) STORED NOT NULL CHECK (total < 100), a, "
+        "twice TEXT AS (a * 2) UNIQUE, id INTEGER PRIMARY KEY, next AS (id + 1))",
+        "INSERT INTO t VALUES (1, NULL), ('2', 7)",
+    ]
+
+    def test_insert(self):
+        for sql in [
+            "INSERT INTO t VALUES (3, NULL)", "INSERT INTO t(a) VALUES (4), (5)", "INSERT INTO t(id, a) VALUES (20, 6)",
+            "SELECT total FROM t WHERE twice = 2",
+        ]:
+            self.assert_like_sqlite(sql)
+
+    def test_errors(self):
+        for sql in [
+            "INSERT INTO t(TOTAL) VALUES (1)", "INSERT INTO t VALUES (1, 2, 3)", "INSERT INTO t(a) VALUES (1)",
+            "INSERT INTO t(a) VALUES (NULL)", "INSERT INTO t(a) VALUES (50)", "CREATE TABLE u(a AS (1) DEFAULT 2, b)",
+            "CREATE TABLE u(a AS (1) PRIMARY KEY, b)", "CREATE TABLE u(a AS (1))", "CREATE TABLE u(a AS (a), b)",
+            "CREATE TABLE u(a AS (x), b)", "CREATE TABLE u(a AS (rowid), b)",
+        ]:
+            self.assert_like_sqlite(sql)
+
+    def test_loop(self):
+        self.assert_error("CREATE TABLE u(a AS (b), b AS (c IN (a)), c)", "generated column loop on ")
+
+
 class CreateTableTest(DatabaseTestCase):
     def test_create(self):
         for sql in [
@@ -229,9 +256,6 @@ class CreateTableTest(DatabaseTestCase):
         database = self.database(["CREATE TABLE u(a, b DEFAULT abc, c DEFAULT (true), d DEFAULT -1)"])
         database.execute("INSERT INTO u(a) VALUES (0)")
         self.assertEqual(database.execute("SELECT * FROM u"), [(0, "abc", 1, -1)])
-
-    def test_unsupported_constraints(self):
-        self.assert_error("CREATE TABLE u(a AS (1))", "unsupported constraint: generated column")
 
     def test_unsupported_default(self):
         for default, message in [

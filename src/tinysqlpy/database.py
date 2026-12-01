@@ -1,4 +1,6 @@
-from .binder import bind, is_constant
+from graphlib import CycleError, TopologicalSorter
+
+from .binder import bind, column_indexes, is_constant
 from .evaluator import MAX_INT, Record, Value, apply_affinity, collate, evaluate, fold, truth
 from .lexer import SQLError
 from .nodes import Affinity, ColumnDef, CreateTable, Expr, Insert, Literal, ResultColumn, Select, Star
@@ -11,14 +13,33 @@ ROWID = -1
 
 
 def check_column(column: ColumnDef) -> None:
-    if column.generated is not None: raise SQLError("unsupported constraint: generated column")
+    if column.generated is not None:
+        if column.default is not None: raise SQLError("cannot use DEFAULT on a generated column")
+        if column.primary_key: raise SQLError("generated columns cannot be part of the PRIMARY KEY")
     if column.default is None: return
     if not is_constant(column.default): raise SQLError(f"default value of column [{column.name}] is not constant")
     evaluate(bind(column.default, None))
 
 
+def generation_order(table: Table) -> list[tuple[int, Expr]]:
+    exprs = {
+        position: bind(column.generated, table)
+        for position, column in enumerate(table.columns) if column.generated is not None
+    }
+    graph: dict[int, list[int]] = {}
+    for position, expr in exprs.items():
+        if 0 in (indexes := column_indexes(expr)): raise SQLError("no such column: rowid")
+        graph[position] = [index - 1 for index in indexes if index - 1 in exprs]
+    try: return [(position, exprs[position]) for position in TopologicalSorter(graph).static_order()]
+    except CycleError as error:
+        raise SQLError(f'generated column loop on "{table.columns[error.args[1][0]].name}"') from None
+
+
 def target(table: Table, table_name: str, name: str) -> int:
-    if (position := table.position(name)) is not None: return ROWID if position == table.rowid_column else position
+    if (position := table.position(name)) is not None:
+        if (column := table.columns[position]).generated is not None:
+            raise SQLError(f'cannot INSERT into generated column "{column.name}"')
+        return ROWID if position == table.rowid_column else position
     if fold(name) in ROWID_NAMES: return ROWID
     raise SQLError(f"table {table_name} has no column named {name}")
 
@@ -43,11 +64,14 @@ def build_row(table: Table, rowid: int, given: dict[int, Expr]) -> Record:
     values: list[Value] = []
     for position, column in enumerate(table.columns):
         if position == table.rowid_column: values.append(rowid); continue
+        if column.generated is not None: values.append(None); continue
         expr = given[position] if position in given else bind(column.default or Literal(None), None)
-        value = apply_affinity(evaluate(expr), table.affinities[position])
+        values.append(apply_affinity(evaluate(expr), table.affinities[position]))
+    for position, expr in table.generated:
+        values[position] = apply_affinity(evaluate(expr, (rowid, *values)), table.affinities[position])
+    for column, value in zip(table.columns, values, strict=True):
         if value is None and (column.not_null or column.primary_key):
             raise SQLError(f"NOT NULL constraint failed: {table.name}.{column.name}")
-        values.append(value)
     for label, check in table.checks:
         if truth(evaluate(check, (rowid, *values))) is False: raise SQLError(f"CHECK constraint failed: {label}")
     return tuple(values)
@@ -91,13 +115,16 @@ class Database:
             seen.add(name); check_column(column)
         if sum(column.primary_key for column in statement.columns) > 1:
             raise SQLError(f'table "{statement.name}" has more than one primary key')
+        if all(column.generated is not None for column in statement.columns):
+            raise SQLError("must have at least one non-generated column")
         table = Table(statement.name, statement.columns)
+        table.generated = generation_order(table)
         table.checks = [(check.label, bind(check.expr, table)) for column in statement.columns for check in column.checks]
         self.tables[key] = table
 
     def insert(self, statement: Insert) -> None:
         table = self.table(statement.table)
-        names = statement.columns or tuple(column.name for column in table.columns)
+        names = statement.columns or tuple(column.name for column in table.columns if column.generated is None)
         positions = [target(table, statement.table, name) for name in names]
         bound_rows = [[bind(expr, None) for expr in row] for row in statement.rows]
         if (count := len(bound_rows[0])) != len(positions):

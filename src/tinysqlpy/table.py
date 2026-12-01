@@ -16,6 +16,7 @@ class Table:
             position for position, column in enumerate(columns)
             if column.primary_key and (column.type_name or "").upper() == "INTEGER"
         ), None)
+        self.generated: list[tuple[int, Expr]] = []
         self.checks: list[tuple[str, Expr]] = []
         self.rows: dict[int, Record] = {}
 
