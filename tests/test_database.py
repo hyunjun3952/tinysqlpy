@@ -179,8 +179,12 @@ class InsertTest(DatabaseTestCase):
             self.assert_like_sqlite(sql)
 
     def test_largest_rowid(self):
-        database = self.database(["CREATE TABLE t(a)", "INSERT INTO t(rowid) VALUES (9223372036854775807)"])
-        with self.assertRaisesRegex(SQLError, "database or disk is full"): database.execute("INSERT INTO t VALUES (1)")
+        largest = 9223372036854775807
+        database = self.database(["CREATE TABLE t(a)", f"INSERT INTO t(rowid) VALUES ({largest}), (5)"])
+        with patch("random.randint", side_effect=[largest, 5, 7, 7, 3]): database.execute("INSERT INTO t VALUES (1), (2)")
+        self.assertEqual(database.execute("SELECT rowid, a FROM t"), [(3, 2), (5, None), (7, 1), (largest, None)])
+        with patch("random.randint", return_value=5), self.assertRaisesRegex(SQLError, "database or disk is full"):
+            database.execute("INSERT INTO t VALUES (3)")
 
     def test_defaults_take_the_column_affinity(self):
         database = self.database(["CREATE TABLE u(a TEXT DEFAULT 1, b INT DEFAULT '2', c)"])

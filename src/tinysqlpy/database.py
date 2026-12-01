@@ -1,4 +1,5 @@
-from collections.abc import Callable, Iterable
+import random
+from collections.abc import Callable, Container, Iterable
 from graphlib import CycleError, TopologicalSorter
 from typing import Any
 
@@ -97,9 +98,15 @@ def require_integer(value: Value) -> int:
     raise SQLError("datatype mismatch")
 
 
-def new_rowid(expr: Expr | None, last: int | None) -> int:
+def random_rowid(existing: Container[int], added: Container[int]) -> int:
+    for _ in range(100):
+        if (rowid := random.randint(1, MAX_INT)) not in existing and rowid not in added: return rowid
+    raise SQLError("database or disk is full")
+
+
+def new_rowid(expr: Expr | None, last: int | None, existing: Container[int], added: Container[int]) -> int:
     if expr is not None and (value := evaluate(expr)) is not None: return require_integer(value)
-    if last == MAX_INT: raise SQLError("database or disk is full")
+    if last == MAX_INT: return random_rowid(existing, added)
     return 1 if last is None else last + 1
 
 
@@ -361,7 +368,7 @@ class Database:
         rows: dict[int, Record] = {}
         for exprs in bound_rows:
             given = assign(positions, exprs)
-            rowid = new_rowid(given.pop(ROWID, None), last)
+            rowid = new_rowid(given.pop(ROWID, None), last, existing, rows)
             _, values = build_row(table, rowid, table.defaults, given)
             if rowid in existing or rowid in rows: raise rowid_error(table)
             add_keys(table, seen, values)
