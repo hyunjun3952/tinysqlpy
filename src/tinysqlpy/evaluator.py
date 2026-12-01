@@ -22,6 +22,7 @@ COMPARISONS: dict[K | T, Callable[[Any, Any], Any]] = {
 ARITHMETIC = {T.PLUS: operator.add, T.MINUS: operator.sub, T.STAR: operator.mul, T.SLASH: operator.truediv}
 BITWISE = {T.AMP, T.PIPE, T.SHL, T.SHR}
 NUMERIC_AFFINITIES = {Affinity.NUMERIC, Affinity.INTEGER, Affinity.REAL}
+KEPT_TYPES: dict[Affinity, type] = {Affinity.TEXT: str, Affinity.NUMERIC: int, Affinity.INTEGER: int, Affinity.REAL: float}
 
 
 def fold(name: str) -> str: return name.encode(errors="surrogatepass").lower().decode(errors="surrogatepass")
@@ -186,26 +187,36 @@ def comparison_collation(left: Expr, right: Expr) -> str:
     return explicit_collation(left) or explicit_collation(right) or column_collation(left) or column_collation(right) or "binary"
 
 
+def comparison_rules(left: Expr, right: Expr) -> tuple[Affinity, str]:
+    return comparison_affinity(left, right), comparison_collation(left, right)
+
+
 def convert(value: Value, affinity: Affinity, collation: str) -> Value:
+    if type(value) is KEPT_TYPES.get(affinity) and collation == "binary": return value
     return collate(apply_affinity(value, affinity), collation)
 
 
-def compare(op: K | T, left: Expr, right: Expr, a: Value, b: Value) -> Value:
-    affinity, collation = comparison_affinity(left, right), comparison_collation(left, right)
+def binary_rules(node: Binary) -> tuple[Affinity, str]:
+    if (rules := node.rules) is not None: return rules
+    node.rules = rules = comparison_rules(node.left, node.right)
+    return rules
+
+
+def compare(op: K | T, a: Value, b: Value, rules: tuple[Affinity, str]) -> Value:
+    affinity, collation = rules
     return binary(op, convert(a, affinity, collation), convert(b, affinity, collation))
 
 
 def between(node: Between, row: Record) -> int | None:
     value = walk(node.operand, row)
     return logic(
-        K.AND, compare(T.GTE, node.operand, node.low, value, walk(node.low, row)),
-        compare(T.LTE, node.operand, node.high, value, walk(node.high, row)),
+        K.AND, compare(T.GTE, value, walk(node.low, row), comparison_rules(node.operand, node.low)),
+        compare(T.LTE, value, walk(node.high, row), comparison_rules(node.operand, node.high)),
     )
 
 
 def contains(node: In, row: Record) -> int | None:
-    affinity = comparison_affinity(node.operand, Literal(None))
-    collation = comparison_collation(node.operand, Literal(None))
+    affinity, collation = comparison_rules(node.operand, Literal(None))
     value = convert(walk(node.operand, row), affinity, collation)
     results = [binary(T.EQ, value, convert(walk(item, row), affinity, collation)) for item in node.items]
     if 1 in results: return 1
@@ -233,7 +244,7 @@ def walk(node: Expr, row: Record) -> Value:
         case Collate(operand): return walk(operand, row)
         case Unary(op, operand): return unary(op, walk(operand, row))
         case Binary(op, left, right) if op is K.IS or op in COMPARISONS:
-            return compare(op, left, right, walk(left, row), walk(right, row))
+            return compare(op, walk(left, row), walk(right, row), binary_rules(node))
         case Binary(op, left, right): return binary(op, walk(left, row), walk(right, row))
         case Between(): return between(node, row)
         case In(): return contains(node, row)

@@ -54,6 +54,7 @@ class Binary:  # operator with two operands
     left: Expr
     right: Expr
     explicit: str | None = field(init=False, repr=False, compare=False)
+    rules: tuple[Affinity, str] | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None: self.explicit = explicit_name(self.left) or explicit_name(self.right)
 
