@@ -30,6 +30,13 @@ class ReplTest(unittest.TestCase):
             with self.subTest(sql=sql):
                 self.assertEqual(run([sql, EOFError], "ascii"), expected)
 
+    def test_undecodable_input_keeps_its_bytes(self):
+        source = io.TextIOWrapper(io.BytesIO(b"SELECT '\xff' = (x'ff' || '')\n"), encoding="utf-8")
+        output = io.TextIOWrapper(io.BytesIO(), encoding="utf-8", newline="\n")
+        with patch("sys.stdin", source), patch("sys.stdout", output), patch("sys.argv", ["tinysqlpy"]): main()
+        output.flush()
+        self.assertIn("(1,)\n", output.buffer.getvalue().decode())
+
     def test_database_file(self):
         with tempfile.TemporaryDirectory() as directory:
             arguments = [os.path.join(directory, "test.db")]

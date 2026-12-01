@@ -16,6 +16,7 @@ def repl(database: Database) -> None:
 
 
 def main() -> None:
+    if isinstance(sys.stdin, io.TextIOWrapper): sys.stdin.reconfigure(errors="surrogateescape")
     if isinstance(sys.stdout, io.TextIOWrapper): sys.stdout.reconfigure(errors="backslashreplace")
     if len(arguments := sys.argv[1:]) > 1: sys.exit("usage: tinysqlpy [database]")
     try: database = Database(arguments[0] if arguments else None)
