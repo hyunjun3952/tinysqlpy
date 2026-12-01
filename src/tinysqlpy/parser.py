@@ -360,8 +360,7 @@ class Parser:
 
 def parse_stmt(text: str) -> Stmt:
     parser = Parser(text)
-    try: node = parser.statement()
-    except RecursionError: raise SQLError("parser stack overflow") from None
+    node = parser.statement()
     parser.accept(T.SEMICOLON); parser.expect(T.EOF)
     if parser.semantic_error: raise parser.semantic_error
     return node
@@ -369,7 +368,6 @@ def parse_stmt(text: str) -> Stmt:
 
 def parse_expr(text: str) -> Expr:
     parser = Parser(text)
-    try: node = parser.expr()
-    except RecursionError: raise SQLError("parser stack overflow") from None
+    node = parser.expr()
     parser.expect(T.EOF)
     return node
