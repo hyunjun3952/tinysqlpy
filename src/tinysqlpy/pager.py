@@ -81,17 +81,20 @@ def new_header(page_size: int) -> bytes:
     return bytes(header)
 
 
-def open_file(path: str) -> IO[bytes]:
+def open_file(path: str, create: bool) -> IO[bytes]:
     try:
         try: return open(path, "r+b")
-        except FileNotFoundError: return open(path, "x+b")
+        except FileNotFoundError:
+            if not create: raise
+            return open(path, "x+b")
     except OSError as error: raise SQLError("unable to open database file") from error
 
 
 class Pager:
     def __init__(self, path: str | None = None) -> None:
-        self.path = path
+        self.path = None if path is None else os.path.realpath(path)
         self.file: IO[bytes] | None = None
+        self.create = True
         self.page_size = self.usable = PAGE_SIZE
         self.size = self.committed = 0
         self.cache: dict[int, bytes] = {}
@@ -99,7 +102,8 @@ class Pager:
 
     def open(self) -> None:
         if self.path is None: return
-        self.close(); self.file = open_file(self.path)
+        self.close(); self.file = open_file(self.path, self.create)
+        self.create = False
         self.cache.clear()
         self.page_size = self.usable = PAGE_SIZE
         self.size = self.committed = 0
