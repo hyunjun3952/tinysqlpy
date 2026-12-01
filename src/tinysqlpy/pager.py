@@ -160,15 +160,23 @@ class Pager:
         if count > self.usable // 4 - 2: raise malformed()
         return following, count, page
 
+    def pop_free(self, head: int) -> int:
+        following, count, page = self.trunk(head)
+        if not count: self.set_header(FREE_HEAD, following); return head
+        struct.pack_into(">I", page, 4, count - 1); self.write(head, bytes(page))
+        return int.from_bytes(page[4 + count * 4:8 + count * 4])
+
+    def add_leaf(self, head: int, number: int) -> bool:
+        _, count, page = self.trunk(head)
+        if count >= self.usable // 4 - 8: return False
+        struct.pack_into(">I", page, 8 + count * 4, number)
+        struct.pack_into(">I", page, 4, count + 1)
+        self.write(head, bytes(page))
+        return True
+
     def allocate(self) -> int:
         if not self.size or not (head := self.header(FREE_HEAD)): return self.append()
-        following, count, page = self.trunk(head)
-        if count:
-            number = int.from_bytes(page[4 + count * 4:8 + count * 4])
-            struct.pack_into(">I", page, 4, count - 1); self.write(head, bytes(page))
-        else:
-            number = head; self.set_header(FREE_HEAD, following)
-        if not 2 <= number <= self.size: raise malformed()
+        if not 2 <= (number := self.pop_free(head)) <= self.size: raise malformed()
         self.set_header(FREE_COUNT, self.header(FREE_COUNT) - 1)
         self.dirty[number] = bytes(self.page_size)
         return number
@@ -176,13 +184,8 @@ class Pager:
     def free(self, number: int) -> None:
         if not 2 <= number <= self.size: raise malformed()
         self.set_header(FREE_COUNT, self.header(FREE_COUNT) + 1)
-        if head := self.header(FREE_HEAD):
-            _, count, page = self.trunk(head)
-            if count < self.usable // 4 - 8:
-                struct.pack_into(">I", page, 8 + count * 4, number)
-                struct.pack_into(">I", page, 4, count + 1)
-                self.write(head, bytes(page))
-                return
+        head = self.header(FREE_HEAD)
+        if head and self.add_leaf(head, number): return
         self.write(number, struct.pack(">II", head, 0).ljust(self.page_size, b"\x00"))
         self.set_header(FREE_HEAD, number)
 
