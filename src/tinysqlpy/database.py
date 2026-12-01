@@ -272,10 +272,8 @@ class Database:
             result = action(); self.pager.commit()
         except BaseException as error:
             if self.pager.rollback(): self.stale = True
-            match error:
-                case RecursionError(): raise SQLError("expression tree is too large") from None
-                case OSError(): raise SQLError("disk I/O error") from error
-                case _: raise
+            if not isinstance(error, OSError): raise
+            raise SQLError(f"disk I/O error: {error.strerror or type(error).__name__}") from error
         return result
 
     def run(self, statement: Stmt, sql: str) -> Rows | None:
@@ -303,7 +301,7 @@ class Database:
             if kind != "table": continue
             key = fold(name)
             try: table = self.load_table(root, sql)
-            except (SQLError, RecursionError) as error: self.unsupported[key] = f"unsupported table {name}: {error}"
+            except SQLError as error: self.unsupported[key] = f"unsupported table {name}: {error}"
             else: self.tables[key] = table; table.read_only = key in guarded
         self.stale = False
 

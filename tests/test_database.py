@@ -610,6 +610,18 @@ class JournalTest(FileTestCase):
         for sql in ["CREATE TABLE v(a)", "INSERT INTO v VALUES (1)"]: database.execute(sql)
         self.assert_file(database, ["SELECT * FROM u", "SELECT * FROM v"])
 
+    def test_io_errors_name_their_cause(self):
+        database = self.file_database(["CREATE TABLE t(a)"])
+        for error, message in [(OSError(28, "No space left on device"), "No space left on device"), (OSError(), "OSError")]:
+            expected = self.assertRaisesRegex(SQLError, f"^disk I/O error: {message}$")
+            with self.subTest(message=message), patch("os.fsync", side_effect=error), expected:
+                database.execute("INSERT INTO t VALUES (1)")
+
+    def test_engine_recursion_errors_are_not_hidden(self):
+        database = self.file_database(["CREATE TABLE t(a)"])
+        with patch.object(database, "run", side_effect=RecursionError), self.assertRaises(RecursionError):
+            database.execute("SELECT * FROM t")
+
     def test_crash_leaves_a_hot_journal(self):
         database, _ = self.crashed_database(failing_removal)
         database.close()
