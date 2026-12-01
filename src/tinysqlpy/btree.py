@@ -3,6 +3,7 @@ from bisect import bisect_left
 from collections.abc import Iterator
 from dataclasses import dataclass
 from itertools import accumulate
+from operator import itemgetter, sub
 
 from .errors import malformed
 from .pager import Pager, Parsed
@@ -25,12 +26,13 @@ class Node:
 def page_start(number: int) -> int: return 100 if number == 1 else 0
 
 
-def cells(node: Node) -> list[bytes]:
-    if node.leaf: return [cell for _, cell in node.entries]
-    return [child + encode_varint(key) for key, child in node.entries[:-1]]
+def cells(node: Node) -> Iterator[bytes]:
+    if node.leaf: return map(itemgetter(1), node.entries)
+    return (child + encode_varint(key) for key, child in node.entries[:-1])
 
 
-def used(node: Node) -> int: return (8 if node.leaf else 12) + sum(len(cell) + 2 for cell in cells(node))
+def used(node: Node) -> int:
+    return (8 if node.leaf else 12) + sum(map(len, cells(node))) + 2 * (len(node.entries) - (not node.leaf))
 
 
 def weight(node: Node, entry: Entry) -> int:
@@ -163,17 +165,16 @@ class BTree:
         if not all(first <= offset < self.pager.usable for offset in offsets): raise malformed()
         return leaf, tuple(self.parse_cell(page, offset, leaf) for offset in offsets), b"" if leaf else page[start + 8:start + 12]
 
-    def fits(self, number: int, node: Node) -> bool: return used(node) <= self.pager.usable - page_start(number)
+    def fits(self, number: int, size: int) -> bool: return size <= self.pager.usable - page_start(number)
 
     def store(self, number: int, node: Node) -> None:
         start = page_start(number)
         page = bytearray(self.pager.page_size)
         page[:start] = self.pager.read(number)[:start]
-        content = self.pager.usable
-        offsets: list[int] = []
-        for cell in cells(node):
-            content -= len(cell); offsets.append(content)
-            page[content:content + len(cell)] = cell
+        parts = list(cells(node))
+        bounds = list(accumulate(map(len, parts), sub, initial=self.pager.usable))
+        offsets, content = bounds[1:], bounds[-1]
+        page[content:self.pager.usable] = b"".join(reversed(parts))
         struct.pack_into(">BHHHB", page, start, LEAF if node.leaf else INTERIOR, 0, len(offsets), content % 65536, 0)
         if not node.leaf: page[start + 8:start + 12] = node.entries[-1][1]
         struct.pack_into(f">{len(offsets)}H", page, pointers := start + (8 if node.leaf else 12), *offsets)
@@ -202,8 +203,9 @@ class BTree:
 
     def balance(self, parent: Node, index: int, node: Node, depth: int) -> bool:
         number = int.from_bytes(parent.entries[index][1])
-        underfull = used(node) < self.pager.usable // 4 or len(node.entries) < (1 if node.leaf else 2)
-        if self.fits(number, node) and not underfull: return False
+        size = used(node)
+        underfull = size < self.pager.usable // 4 or len(node.entries) < (1 if node.leaf else 2)
+        if self.fits(number, size) and not underfull: return False
         first, numbers = index, [number]
         if len(parent.entries) > 1:
             other = index - 1 if index else 1
@@ -236,8 +238,8 @@ class BTree:
     def store_root(self, node: Node) -> None:
         if not node.leaf and len(node.entries) == 1:
             number = int.from_bytes(node.entries[0][1])
-            if self.fits(self.root, child := self.load(number, MAX_INT, 1)):
+            if self.fits(self.root, used(child := self.load(number, MAX_INT, 1))):
                 self.pager.free(number); self.store_root(child)
                 return
-        if self.fits(self.root, node): self.store(self.root, node); return
+        if self.fits(self.root, used(node)): self.store(self.root, node); return
         self.store_root(Node(False, self.spread(node, [], MAX_INT)))
