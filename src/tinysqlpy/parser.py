@@ -121,6 +121,7 @@ class Parser:
             case T.INTEGER | T.REAL | T.STR | T.BLOB: self.advance(); return Literal(token.value)
             case T.PARAM: self.advance(); return self.param(token.value)
             case T.LPAREN: self.advance(); return self.group()
+            case _: pass
         match token.value:
             case K.NULL: self.advance(); return Literal(None)
             case K.CURRENT_DATE | K.CURRENT_TIME | K.CURRENT_TIMESTAMP: self.advance(); return Literal(token.value)
