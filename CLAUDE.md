@@ -7,6 +7,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - Write the tests yourself, in the existing code style.
 - Briefly comment the code and functions you write: explain their role with why, not what.
 - Confirm the requester understands the code.
+- Always use early return.
+- Actively use the walrus operator (`:=`) wherever possible.
 - Do only what was asked.
 - No git operations without explicit request or approval.
 
@@ -26,7 +28,7 @@ Ruff is not a project dependency, so `uv run ruff` relies on a `ruff` found on `
 
 ## Architecture
 
-A SQLite tokenizer in Python (3.12+, no runtime dependencies), modeled on the `minisqlite-sql` crate linked at the top of `kw.py` and `tk.py`. Lexing behavior follows SQLite.
+A SQLite tokenizer and expression parser in Python (3.12+, no runtime dependencies), modeled on the `minisqlite-sql` crate linked at the top of `kw.py` and `tk.py`. Lexing and parsing behavior follows SQLite.
 
 `Lexer(sql).tokenize()` in `lx.py` returns a list of `Token` (`tk.py`) that always ends with `EOF`. Whitespace and comments are dropped. Identifier-like words are classified through `lookup()` in `kw.py`, which also defines which keywords are reserved or join keywords.
 
@@ -42,9 +44,11 @@ A SQLite tokenizer in Python (3.12+, no runtime dependencies), modeled on the `m
 | `PARAM` | `("anonymous", None)`, `("numbered", int)` or `("named", str)`, where the name keeps its sigil |
 | `IDENT`, operators, `EOF` | `None` |
 
-Lexing errors are raised as `SQLError` (a `ValueError` subclass) with SQLite's message wording, and tests match on the message text.
+Lexing and parsing errors are raised as `SQLError` (a `ValueError` subclass) with SQLite's message wording, and tests match on the message text.
 
 Operators are matched longest first from the `OPERATORS` table (up to 3 characters), so a new operator needs a `TokenKind` member and a table entry.
+
+`parse_expr(text)` in `ps.py` parses a single expression into the AST dataclasses of `nd.py`, where `Expr` is their union. It uses precedence climbing driven by the `LEVELS` table, so a new binary operator also needs an entry there. Negated predicates such as `NOT IN` and `IS NOT` are wrapped in `Unary(K.NOT, ...)`. Not supported yet: function calls, `CAST`, `CASE`, `EXISTS`, `RAISE`, subqueries, row values, `x IN table`, `'t'.col` and statements.
 
 ## Style
 

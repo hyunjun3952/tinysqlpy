@@ -28,13 +28,11 @@ class Lexer:
         return self.peek_at(0)
 
     def peek_at(self, offset: int):
-        idx = self.pos + offset
-        if idx >= len(self.src): return None
+        if (idx := self.pos + offset) >= len(self.src): return None
         return self.src[idx]
 
     def take_char(self):
-        c = self.peek()
-        if c is not None: self.pos += 1
+        if (c := self.peek()) is not None: self.pos += 1
         return c
 
     @staticmethod
@@ -57,17 +55,14 @@ class Lexer:
     def ident_or_keyword(self):
         start = self.pos
         while self.is_ident_char(self.peek()): self.pos += 1
-        text = self.src[start:self.pos]
-        keyword = lookup(text)
-        if keyword is not None: return TokenKind.KEYWORD, keyword
+        if (keyword := lookup(self.src[start:self.pos])) is not None: return TokenKind.KEYWORD, keyword
         return TokenKind.IDENT, None
 
     def unrecognized(self, start: int) -> SQLError: return SQLError(f'unrecognized token: "{self.src[start:self.pos]}"')
 
     def string_literal(self):
         start = self.pos; self.pos += 1; value = []
-        while self.peek() is not None:
-            c = self.take_char()
+        while (c := self.take_char()) is not None:
             if c != "'": value.append(c); continue
             if self.peek() != "'": return "".join(value)
             value.append(c); self.pos += 1
@@ -75,8 +70,7 @@ class Lexer:
 
     def quoted_ident(self, delimiter):
         start = self.pos; self.pos += 1; value = []
-        while self.peek() is not None:
-            c = self.take_char()
+        while (c := self.take_char()) is not None:
             if c != delimiter: value.append(c); continue
             if delimiter == "]" or self.peek() != delimiter: return "".join(value)
             value.append(c); self.pos += 1
@@ -84,14 +78,12 @@ class Lexer:
 
     @staticmethod
     def hex_number(raw: str) -> int:
-        value = int(raw, 16)
-        if value >= 1 << 64: raise SQLError(f"hex literal too big: {raw}")
+        if (value := int(raw, 16)) >= 1 << 64: raise SQLError(f"hex literal too big: {raw}")
         if value >= 1 << 63: return value - (1 << 64)
         return value
 
     def number(self):
-        match = NUMBER_PATTERN.match(self.src, self.pos)
-        if not match: raise SQLError("malformed number")
+        if not (match := NUMBER_PATTERN.match(self.src, self.pos)): raise SQLError("malformed number")
         raw = match.group()
         start = self.pos; self.pos += len(raw)
         if self.is_ident_char(self.peek()):
@@ -99,9 +91,8 @@ class Lexer:
             raise self.unrecognized(start)
         if raw.lower().startswith("0x"): return self.hex_number(raw)
         if any(c in raw for c in ".eE"): return float(raw)
-        digits = raw.lstrip("0") or "0"
         # i64 range check
-        if len(digits) > 19 or int(digits) > (1 << 63) - 1: return float(raw)
+        if len(digits := raw.lstrip("0") or "0") > 19 or int(digits) > (1 << 63) - 1: return float(raw)
         return int(digits)
 
     def blob_literal(self):
@@ -120,8 +111,8 @@ class Lexer:
         while "0" <= (self.peek() or "") <= "9": self.pos += 1
         if start == self.pos: return ("anonymous", None)
         digits = self.src[start:self.pos].lstrip("0")
-        number = int(digits) if 0 < len(digits) <= len(str(MAX_PARAM_NUMBER)) else 0
-        if not 1 <= number <= MAX_PARAM_NUMBER: raise SQLError(f"variable number must be between ?1 and ?{MAX_PARAM_NUMBER}")
+        if not 1 <= (number := int(digits) if 0 < len(digits) <= len(str(MAX_PARAM_NUMBER)) else 0) <= MAX_PARAM_NUMBER:
+            raise SQLError(f"variable number must be between ?1 and ?{MAX_PARAM_NUMBER}")
         return ("numbered", number)
 
     def bind_param(self, sigil):
@@ -133,8 +124,7 @@ class Lexer:
 
     def operator(self):
         for length in (3, 2, 1):
-            text = self.src[self.pos:self.pos + length]
-            if text in OPERATORS:
+            if (text := self.src[self.pos:self.pos + length]) in OPERATORS:
                 self.pos += len(text)
                 return OPERATORS[text]
         start = self.pos; self.pos += 1
@@ -150,8 +140,7 @@ class Lexer:
             case "[": return TokenKind.QUOTED_IDENT, (self.quoted_ident("]"), QuoteKind.BRACKET)
             case "?" | ":" | "@" | "$": return TokenKind.PARAM, self.bind_param(c)
             case _ if c in "0123456789" or (c == "." and "0" <= next_c <= "9"):
-                value = self.number()
-                return (TokenKind.REAL if isinstance(value, float) else TokenKind.INTEGER), value
+                return (TokenKind.REAL if isinstance(value := self.number(), float) else TokenKind.INTEGER), value
             case _ if self.is_ident_char(c): return self.ident_or_keyword()
             case _: return self.operator(), None
 
@@ -159,7 +148,7 @@ class Lexer:
         tokens = []
         while True:
             self.skip_trivia()
-            start = self.pos; c = self.peek()
-            if c is None: tokens.append(Token(TokenKind.EOF, start, start)); return tokens
+            start = self.pos
+            if (c := self.peek()) is None: tokens.append(Token(TokenKind.EOF, start, start)); return tokens
             kind, value = self.next_kind(c)
             tokens.append(Token(kind, start, self.pos, value))
