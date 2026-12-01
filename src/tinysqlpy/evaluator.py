@@ -1,0 +1,133 @@
+import math
+import operator
+import re
+from decimal import Decimal
+
+from .keywords import Keyword as K
+from .lexer import SQLError
+from .nodes import Binary, Expr, Literal, Unary
+from .tokens import TokenKind as T
+
+type Value = int | float | str | bytes | None
+
+MIN_INT, MAX_INT = -(1 << 63), (1 << 63) - 1
+NUMBER_PREFIX = re.compile(r"[ \t\n\v\f\r]*([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)")
+INTEGER_PREFIX = re.compile(r"[ \t\n\v\f\r]*([+-]?[0-9]+)")
+COMPARISONS = {T.EQ: operator.eq, T.NE: operator.ne, T.LT: operator.lt, T.LTE: operator.le, T.GT: operator.gt, T.GTE: operator.ge}
+ARITHMETIC = {T.PLUS: operator.add, T.MINUS: operator.sub, T.STAR: operator.mul, T.SLASH: operator.truediv}
+BITWISE = {T.AMP, T.PIPE, T.SHL, T.SHR}
+
+
+def clamp(number: int | float): return max(MIN_INT, min(MAX_INT, number))
+
+def wrap(number: int) -> int: return (number - MIN_INT) % (1 << 64) + MIN_INT
+
+
+def parse_int(raw: str) -> int:
+    if len(digits := raw.lstrip("+-").lstrip("0")) > 19: magnitude = 1 << 64
+    else: magnitude = int(digits or "0")
+    return -magnitude if raw.startswith("-") else magnitude
+
+
+def real_text(number: float) -> str:
+    if math.isinf(number): return "Inf" if number > 0 else "-Inf"
+    if number == 0: return "0.0"
+    if float(text := f"{number:.15g}") != number: text = f"{number:.17g}"
+    mantissa, _, exponent = text.partition("e")
+    if exponent and 0 < int(exponent) < 17: mantissa, exponent = format(Decimal(text), "f"), ""
+    if "." not in mantissa: mantissa += ".0"
+    return f"{mantissa}e{exponent}" if exponent else mantissa
+
+
+def as_text(value: Value) -> str:
+    if isinstance(value, bytes): return value.decode(errors="surrogateescape")
+    if isinstance(value, float): return real_text(value)
+    return str(value)
+
+
+def to_number(value: Value) -> int | float:
+    if isinstance(value, int | float): return value
+    if not (match := NUMBER_PREFIX.match(as_text(value))): return 0
+    if any(c in (raw := match[1]) for c in ".eE"): return float(raw)
+    if MIN_INT <= (number := parse_int(raw)) <= MAX_INT: return number
+    return float(raw)
+
+
+def to_int(value: Value) -> int:
+    if isinstance(value, int | float): return int(clamp(value))
+    if not (match := INTEGER_PREFIX.match(as_text(value))): return 0
+    return clamp(parse_int(match[1]))
+
+
+def sort_key(value: Value) -> tuple:
+    if isinstance(value, bytes): return 2, value
+    if isinstance(value, str): return 1, value
+    return 0, value
+
+
+def truth(value: Value) -> bool | None: return None if value is None else to_number(value) != 0
+
+
+def logic(op: K, left: Value, right: Value) -> int | None:
+    values = truth(left), truth(right)
+    if (deciding := op is K.OR) in values: return int(deciding)
+    if None in values: return None
+    return int(not deciding)
+
+
+def remainder(left: Value, right: Value) -> int | float | None:
+    if not (divisor := to_int(right)): return None
+    result = abs(dividend := to_int(left)) % abs(divisor)
+    if dividend < 0: result = -result
+    if float in (type(to_number(left)), type(to_number(right))): return float(result)
+    return result
+
+
+def arithmetic(op: T, left: Value, right: Value) -> int | float | None:
+    a, b = to_number(left), to_number(right)
+    if op is T.SLASH and b == 0: return None
+    if isinstance(a, int) and isinstance(b, int):
+        if op is T.SLASH: result = abs(a) // abs(b) * (-1 if (a < 0) != (b < 0) else 1)
+        else: result = ARITHMETIC[op](a, b)
+        if MIN_INT <= result <= MAX_INT: return result
+    return None if math.isnan(result := ARITHMETIC[op](float(a), float(b))) else result
+
+
+def bitwise(op: T, a: int, b: int) -> int:
+    if op is T.AMP: return a & b
+    if op is T.PIPE: return a | b
+    if (shift := b if op is T.SHL else -b) >= 64: return 0
+    if shift >= 0: return wrap(a << shift)
+    return a >> min(-shift, 63)
+
+
+def unary(op: K | T, value: Value) -> Value:
+    if op is T.PLUS or value is None: return value
+    if op is K.NOT: return int(not truth(value))
+    if op is T.TILDE: return ~to_int(value)
+    return arithmetic(T.MINUS, 0, value)
+
+
+def binary(op: K | T, left: Value, right: Value) -> Value:
+    if op is K.IS: return int(sort_key(left) == sort_key(right))
+    if op in (K.AND, K.OR): return logic(op, left, right)
+    if left is None or right is None: return None
+    if compare := COMPARISONS.get(op): return int(compare(sort_key(left), sort_key(right)))
+    if op is T.CONCAT: return as_text(left) + as_text(right)
+    if op is T.PERCENT: return remainder(left, right)
+    if op in ARITHMETIC: return arithmetic(op, left, right)
+    if op in BITWISE: return bitwise(op, to_int(left), to_int(right))
+    raise SQLError(f"unsupported operator: {op.name}")
+
+
+def walk(node: Expr) -> Value:
+    match node:
+        case Literal(value) if not isinstance(value, K): return value
+        case Unary(op, operand): return unary(op, walk(operand))
+        case Binary(op, left, right): return binary(op, walk(left), walk(right))
+    raise SQLError(f"unsupported expression: {type(node).__name__}")
+
+
+def evaluate(node: Expr) -> Value:
+    try: return walk(node)
+    except RecursionError: raise SQLError("expression tree is too large") from None
