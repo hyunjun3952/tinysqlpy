@@ -249,9 +249,10 @@ class Pager:
         self.set_header(FREE_HEAD, number)
 
     def stamp(self) -> None:
-        counter = self.header(24) + 1
+        counter, page = self.header(24) + 1, bytearray(self.read(1))
         for offset, value in ((24, counter), (28, self.size), (44, 4), (56, 1), (92, counter), (96, 3_045_000)):
-            self.set_header(offset, value)
+            struct.pack_into(">I", page, offset, value & 0xffffffff)
+        self.write(1, bytes(page))
 
     def commit(self) -> None:
         if not self.dirty: return
