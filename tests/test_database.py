@@ -468,12 +468,27 @@ class FileTest(FileTestCase):
         database = self.file_database(["CREATE TABLE t(a)"])
         self.sqlite("INSERT INTO t VALUES (1)")
         journal = f"{self.path}-journal"
-        with open(journal, "wb") as file: file.write(b"busy")
+        with open(journal, "wb") as file: file.write(JOURNAL_MAGIC)
         for sql in ["SELECT * FROM t", "INSERT INTO t VALUES (2)"]:
             with self.subTest(sql=sql), self.assertRaisesRegex(SQLError, "database is locked"): database.execute(sql)
         self.assertTrue(os.path.exists(journal))
         os.remove(journal)
         self.assertEqual(database.execute("SELECT * FROM t"), [(1,)])
+
+    def test_journals_kept_by_sqlite_do_not_lock(self):
+        for mode in ["TRUNCATE", "PERSIST"]:
+            with self.subTest(mode=mode):
+                if os.path.exists(self.path): os.remove(self.path)
+                database = self.file_database(["CREATE TABLE t(a)"])
+                other = sqlite3.connect(self.path, isolation_level=None)
+                try:
+                    other.execute(f"PRAGMA journal_mode={mode}")
+                    other.execute("INSERT INTO t VALUES (1)")
+                    self.assertEqual(database.execute("SELECT * FROM t"), [(1,)])
+                    database.execute("INSERT INTO t VALUES (2)")
+                    other.execute("INSERT INTO t VALUES (3)")
+                    self.assert_file(database, ["SELECT * FROM t"])
+                finally: other.close(); database.close()
 
     def test_failed_reload_is_retried(self):
         database = self.file_database(["CREATE TABLE t(a)"])
@@ -502,7 +517,9 @@ class FileTest(FileTestCase):
                 with self.assertRaisesRegex(SQLError, "attempt to write a readonly database"): database.execute(sql)
                 self.assertEqual(database.execute("SELECT * FROM t"), [(1,)])
                 self.assertFalse(os.path.exists(journal))
-        with open(journal, "wb") as file: file.write(b"hot")
+        with open(journal, "wb") as file: file.write(bytes(512))
+        self.assertEqual(self.file_database().execute("SELECT * FROM t"), [(1,)])
+        with open(journal, "wb") as file: file.write(JOURNAL_MAGIC)
         with self.assertRaisesRegex(SQLError, "attempt to write a readonly database"): Database(self.path)
         self.assertTrue(os.path.exists(journal))
 
@@ -575,8 +592,8 @@ class JournalTest(FileTestCase):
             with self.subTest(name=name):
                 database, before = self.crashed_database(crash)
                 self.assertEqual(database.execute(self.everything), before)
-                self.assertFalse(os.path.exists(f"{self.path}-journal"))
                 database.execute(self.change)
+                self.assertFalse(os.path.exists(f"{self.path}-journal"))
                 self.assert_file(database, [self.everything])
                 database.close()
 
@@ -665,13 +682,25 @@ class JournalTest(FileTestCase):
         sizes = (2).to_bytes(4) + (512).to_bytes(4) + (4096).to_bytes(4)
         header = (JOURNAL_MAGIC + (1).to_bytes(4) + bytes(4) + sizes).ljust(512, b"\x00")
         with open(self.path, "rb") as file: content = file.read()
-        for journal in [b"", b"x", bytes(512), JOURNAL_MAGIC, header[:28] + bytes(484), header + bytes(100)]:
+        for journal in [JOURNAL_MAGIC, header[:28] + bytes(484), header + bytes(100)]:
             with self.subTest(journal=journal[:30], length=len(journal)):
                 with open(f"{self.path}-journal", "wb") as file: file.write(journal)
                 with open(self.path, "wb") as file: file.write(content)
                 database = self.file_database()
                 self.assertFalse(os.path.exists(f"{self.path}-journal"))
                 database.close()
+
+    def test_journals_without_a_header_are_left_alone(self):
+        self.file_database(["CREATE TABLE t(a)"]).close()
+        for journal in [b"", b"x", bytes(512)]:
+            with self.subTest(length=len(journal)):
+                with open(f"{self.path}-journal", "wb") as file: file.write(journal)
+                database = self.file_database()
+                self.assertEqual(database.execute("SELECT * FROM t"), [])
+                with open(f"{self.path}-journal", "rb") as file: self.assertEqual(file.read(), journal)
+                database.execute("DELETE FROM t"); database.execute("INSERT INTO t VALUES (1)")
+                self.assertFalse(os.path.exists(f"{self.path}-journal"))
+                database.execute("DELETE FROM t"); database.close()
 
     def test_bad_checksum_is_not_replayed(self):
         self.file_database(["CREATE TABLE t(a)", "INSERT INTO t VALUES (1)"]).close()

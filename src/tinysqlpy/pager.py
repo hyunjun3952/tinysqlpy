@@ -59,7 +59,7 @@ def journal_pages(journal: bytes, sector: int, page_size: int) -> Iterator[tuple
 
 
 def replay(journal: bytes, file: IO[bytes]) -> None:
-    if len(journal) < 28 or not journal.startswith(JOURNAL_MAGIC): return
+    if len(journal) < 28: return
     if journal.endswith(JOURNAL_MAGIC): raise SQLError("super-journals are not supported")
     size, sector, page_size = struct.unpack_from(">3I", journal, 16)
     if not (power_of_two(sector, 32, 65536) and power_of_two(page_size, 512, 65536)): raise malformed()
@@ -68,12 +68,25 @@ def replay(journal: bytes, file: IO[bytes]) -> None:
     file.truncate(size * page_size); sync(file)
 
 
-def recover(path: str, file: IO[bytes]) -> None:
+def hot_journal(path: str) -> bool:
     try:
-        with open(path, "rb") as source: journal = source.read()
-    except FileNotFoundError: return
+        with open(path, "rb") as file: return file.read(len(JOURNAL_MAGIC)) == JOURNAL_MAGIC
+    except FileNotFoundError: return False
+
+
+def discard_journal(path: str) -> None:
+    try: os.remove(path)
+    except PermissionError:
+        with open(path, "r+b") as file: file.truncate(0); sync(file)
+        return
+    sync_directory(path)
+
+
+def recover(path: str, file: IO[bytes]) -> None:
+    if not hot_journal(path): return
+    with open(path, "rb") as source: journal = source.read()
     if file.seek(0, os.SEEK_END): replay(journal, file)
-    os.remove(path); sync_directory(path)
+    discard_journal(path)
 
 
 def read_only() -> SQLError: return SQLError("attempt to write a readonly database")
@@ -117,7 +130,7 @@ class Pager:
         try:
             journal = f"{self.path}-journal"
             if self.file.writable(): recover(journal, self.file)
-            elif os.path.exists(journal): raise read_only()
+            elif hot_journal(journal): raise read_only()
             if not (length := self.file.seek(0, os.SEEK_END)): return
             self.file.seek(0)
             self.read_header(self.file.read(100), length)
@@ -145,7 +158,7 @@ class Pager:
         if self.path is None: return False
         with open(self.path, "rb") as file: file.seek(24); counter = file.read(4)
         if counter == self.counter: return False
-        if os.path.exists(f"{self.path}-journal"): raise SQLError("database is locked")
+        if hot_journal(f"{self.path}-journal"): raise SQLError("database is locked")
         return True
 
     def close(self) -> None:
@@ -245,7 +258,7 @@ class Pager:
         for number, page in sorted(self.dirty.items()):
             file.seek((number - 1) * self.page_size); file.write(page)
         sync(file)
-        os.remove(journal); sync_directory(journal)
+        discard_journal(journal)
 
     def rollback(self) -> bool:
         changed = bool(self.dirty)
