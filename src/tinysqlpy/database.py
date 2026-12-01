@@ -66,16 +66,13 @@ def require_integer(value: Value) -> int:
     raise SQLError("datatype mismatch")
 
 
-def random_rowid(existing: Container[int], added: Container[int]) -> int:
+def new_rowid(expr: Expr | None, last: int | None, existing: Container[int], added: Container[int]) -> int:
+    if expr is not None and (value := evaluate(expr)) is not None: return require_integer(value)
+    if last is None: return 1
+    if last < MAX_INT: return last + 1
     for _ in range(100):
         if (rowid := random.randint(1, MAX_INT)) not in existing and rowid not in added: return rowid
     raise SQLError("database or disk is full")
-
-
-def new_rowid(expr: Expr | None, last: int | None, existing: Container[int], added: Container[int]) -> int:
-    if expr is not None and (value := evaluate(expr)) is not None: return require_integer(value)
-    if last == MAX_INT: return random_rowid(existing, added)
-    return 1 if last is None else last + 1
 
 
 def build_row(table: Table, rowid: int, old: Record, changes: dict[int, Expr]) -> tuple[int, Record]:
