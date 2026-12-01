@@ -9,7 +9,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - Always use early return.
 - Use the walrus operator (`:=`) where it removes a separate assignment or a repeated expression; keep a plain assignment when `:=` would bury the name inside a larger expression.
 - Do only what was asked.
-- No git operations without explicit request or approval.
+- When a task is finished and its checks pass, commit and push without asking. Any other git operation that changes the repository or the remote needs explicit request or approval.
+- Follow the existing commit messages: one short imperative subject line starting in lowercase, with no prefix, period, body or trailer. Commit unrelated changes separately.
 
 ## Commands
 
