@@ -1,0 +1,205 @@
+import struct
+from bisect import bisect_left
+from collections.abc import Iterator
+from dataclasses import dataclass
+from itertools import accumulate
+
+from .evaluator import MAX_INT
+from .pager import Pager
+from .record import encode_varint, malformed, read_varint, signed
+
+INTERIOR, LEAF = 5, 13
+MAX_DEPTH = 20
+
+type Entry = tuple[int, bytes]
+
+
+@dataclass
+class Node:
+    leaf: bool
+    entries: list[Entry]
+
+
+def page_start(number: int) -> int: return 100 if number == 1 else 0
+
+
+def cells(node: Node) -> list[bytes]:
+    if node.leaf: return [cell for _, cell in node.entries]
+    return [child + encode_varint(key) for key, child in node.entries[:-1]]
+
+
+def used(node: Node) -> int: return (8 if node.leaf else 12) + sum(len(cell) + 2 for cell in cells(node))
+
+
+def weight(node: Node, entry: Entry) -> int:
+    return len(entry[1]) + 2 + (0 if node.leaf else len(encode_varint(entry[0])))
+
+
+class BTree:
+    def __init__(self, pager: Pager, root: int) -> None: self.pager, self.root = pager, root
+
+    @classmethod
+    def create(cls, pager: Pager) -> "BTree":
+        tree = cls(pager, pager.allocate())
+        tree.store(tree.root, Node(True, []))
+        return tree
+
+    def scan(self) -> Iterator[tuple[int, bytes]]: yield from self.walk(self.root, 0)
+
+    def walk(self, number: int, depth: int) -> Iterator[tuple[int, bytes]]:
+        node = self.load(number, MAX_INT, depth)
+        for key, value in node.entries:
+            if node.leaf: yield key, self.payload(value)
+            else: yield from self.walk(int.from_bytes(value), depth + 1)
+
+    def put(self, rowid: int, payload: bytes) -> None: self.change_root(rowid, payload)
+
+    def delete(self, rowid: int) -> None: self.change_root(rowid, None)
+
+    def destroy(self) -> None: self.destroy_page(self.root, 0)
+
+    def destroy_page(self, number: int, depth: int) -> None:
+        node = self.load(number, MAX_INT, depth)
+        for _, value in node.entries:
+            if node.leaf: self.free_overflow(value)
+            else: self.destroy_page(int.from_bytes(value), depth + 1)
+        self.pager.free(number)
+
+    def local_size(self, size: int) -> int:
+        usable = self.pager.usable
+        if size <= (largest := usable - 35): return size
+        smallest = (usable - 12) * 32 // 255 - 23
+        local = smallest + (size - smallest) % (usable - 4)
+        return local if local <= largest else smallest
+
+    def split_cell(self, cell: bytes) -> tuple[int, bytes, int]:
+        size, offset = read_varint(cell, 0)
+        _, offset = read_varint(cell, offset)
+        local = cell[offset:offset + self.local_size(size)]
+        return size, local, int.from_bytes(cell[offset + len(local):])
+
+    def overflow(self, cell: bytes) -> Iterator[tuple[int, bytes]]:
+        size, local, number = self.split_cell(cell)
+        if size > self.pager.size * self.pager.page_size: raise malformed()
+        remaining = size - len(local)
+        while remaining > 0:
+            page = self.pager.read(number)
+            yield number, (chunk := page[4:4 + min(remaining, self.pager.usable - 4)])
+            remaining -= len(chunk); number = int.from_bytes(page[:4])
+
+    def payload(self, cell: bytes) -> bytes:
+        return self.split_cell(cell)[1] + b"".join(chunk for _, chunk in self.overflow(cell))
+
+    def free_overflow(self, cell: bytes) -> None:
+        for number, _ in list(self.overflow(cell)): self.pager.free(number)
+
+    def make_cell(self, rowid: int, payload: bytes) -> bytes:
+        local = self.local_size(len(payload))
+        cell = encode_varint(len(payload)) + encode_varint(rowid) + payload[:local]
+        if local == len(payload): return cell
+        following, step = 0, self.pager.usable - 4
+        for start in reversed(range(local, len(payload), step)):
+            number = self.pager.allocate()
+            page = struct.pack(">I", following) + payload[start:start + step]
+            self.pager.write(number, page.ljust(self.pager.page_size, b"\x00"))
+            following = number
+        return cell + struct.pack(">I", following)
+
+    def parse_cell(self, page: bytes, offset: int, leaf: bool) -> Entry:
+        if not leaf:
+            key, end = read_varint(page, offset + 4)
+            if end > self.pager.usable: raise malformed()
+            return signed(key), page[offset:offset + 4]
+        size, position = read_varint(page, offset)
+        rowid, position = read_varint(page, position)
+        local = self.local_size(size)
+        if (end := position + local + (4 if size > local else 0)) > self.pager.usable: raise malformed()
+        return signed(rowid), page[offset:end]
+
+    def load(self, number: int, bound: int, depth: int) -> Node:
+        if depth > MAX_DEPTH: raise malformed()
+        page, start = self.pager.read(number), page_start(number)
+        if (kind := page[start]) not in (INTERIOR, LEAF): raise malformed()
+        leaf = kind == LEAF
+        pointers = start + (8 if leaf else 12)
+        count = int.from_bytes(page[start + 3:start + 5])
+        if (first := pointers + 2 * count) > self.pager.usable: raise malformed()
+        offsets = struct.unpack_from(f">{count}H", page, pointers)
+        if not all(first <= offset < self.pager.usable for offset in offsets): raise malformed()
+        entries = [self.parse_cell(page, offset, leaf) for offset in offsets]
+        if not leaf: entries.append((bound, page[start + 8:start + 12]))
+        return Node(leaf, entries)
+
+    def fits(self, number: int, node: Node) -> bool: return used(node) <= self.pager.usable - page_start(number)
+
+    def store(self, number: int, node: Node) -> None:
+        start = page_start(number)
+        page = bytearray(self.pager.page_size)
+        page[:start] = self.pager.read(number)[:start]
+        content = self.pager.usable
+        offsets: list[int] = []
+        for cell in cells(node):
+            content -= len(cell); offsets.append(content)
+            page[content:content + len(cell)] = cell
+        struct.pack_into(">BHHHB", page, start, LEAF if node.leaf else INTERIOR, 0, len(offsets), content % 65536, 0)
+        if not node.leaf: page[start + 8:start + 12] = node.entries[-1][1]
+        struct.pack_into(f">{len(offsets)}H", page, start + (8 if node.leaf else 12), *offsets)
+        self.pager.write(number, bytes(page))
+
+    def split(self, node: Node) -> list[Node]:
+        if used(node) <= self.pager.usable: return [node]
+        sizes = list(accumulate(weight(node, entry) for entry in node.entries))
+        middle = min(bisect_left(sizes, sizes[-1] // 2) + 1, len(sizes) - 1)
+        return [*self.split(Node(node.leaf, node.entries[:middle])), *self.split(Node(node.leaf, node.entries[middle:]))]
+
+    def spread(self, node: Node, numbers: list[int], bound: int) -> list[Entry]:
+        parts = self.split(node)
+        pages = numbers[:len(parts)] + [self.pager.allocate() for _ in parts[len(numbers):]]
+        for number in numbers[len(parts):]: self.pager.free(number)
+        for number, part in zip(pages, parts, strict=True): self.store(number, part)
+        keys = [part.entries[-1][0] for part in parts[:-1]] + [bound]
+        return [(key, struct.pack(">I", number)) for key, number in zip(keys, pages, strict=True)]
+
+    def child(self, parent: Node, index: int, depth: int) -> tuple[int, Node]:
+        key, value = parent.entries[index]
+        return (number := int.from_bytes(value)), self.load(number, key, depth)
+
+    def balance(self, parent: Node, index: int, node: Node, depth: int) -> None:
+        number = int.from_bytes(parent.entries[index][1])
+        underfull = used(node) < self.pager.usable // 4 or len(node.entries) < (1 if node.leaf else 2)
+        if self.fits(number, node) and not underfull: self.store(number, node); return
+        first, numbers = index, [number]
+        if len(parent.entries) > 1:
+            other = index - 1 if index else 1
+            sibling_number, sibling = self.child(parent, other, depth)
+            if sibling.leaf != node.leaf: raise malformed()
+            left, right = (sibling, node) if other < index else (node, sibling)
+            first, node = min(index, other), Node(node.leaf, left.entries + right.entries)
+            numbers = [sibling_number, number] if other < index else [number, sibling_number]
+        end = first + len(numbers)
+        parent.entries[first:end] = self.spread(node, numbers, parent.entries[end - 1][0])
+
+    def change(self, node: Node, rowid: int, payload: bytes | None, depth: int) -> None:
+        index = bisect_left(node.entries, rowid, hi=len(node.entries) - (not node.leaf), key=lambda entry: entry[0])
+        if not node.leaf:
+            _, child = self.child(node, index, depth + 1)
+            self.change(child, rowid, payload, depth + 1)
+            self.balance(node, index, child, depth + 1)
+            return
+        found = index < len(node.entries) and node.entries[index][0] == rowid
+        if found: self.free_overflow(node.entries[index][1])
+        node.entries[index:index + found] = [] if payload is None else [(rowid, self.make_cell(rowid, payload))]
+
+    def change_root(self, rowid: int, payload: bytes | None) -> None:
+        root = self.load(self.root, MAX_INT, 0)
+        self.change(root, rowid, payload, 0)
+        self.store_root(root)
+
+    def store_root(self, node: Node) -> None:
+        if not node.leaf and len(node.entries) == 1:
+            number = int.from_bytes(node.entries[0][1])
+            if self.fits(self.root, child := self.load(number, MAX_INT, 1)):
+                self.pager.free(number); self.store_root(child)
+                return
+        if self.fits(self.root, node): self.store(self.root, node); return
+        self.store_root(Node(False, self.spread(node, [], MAX_INT)))
