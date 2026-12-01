@@ -7,7 +7,7 @@ from typing import Any
 
 from .keywords import Keyword as K
 from .lexer import SQLError
-from .nodes import Affinity, Between, Binary, BoundColumn, Collate, Expr, In, Like, Literal, Unary
+from .nodes import Affinity, Between, Binary, BoundColumn, Collate, Expr, In, Like, Literal, Unary, explicit_name
 from .patterns import glob_pattern, like_pattern
 from .text import decode_text, encode_text
 from .tokens import TokenKind as T
@@ -174,11 +174,8 @@ def comparison_affinity(left: Expr, right: Expr) -> Affinity:
 
 
 def explicit_collation(node: Expr) -> str | None:
-    match node:
-        case Collate(_, name): return find_collation(name)
-        case Unary(_, operand): return explicit_collation(operand)
-        case Binary(_, left, right): return explicit_collation(left) or explicit_collation(right)
-        case _: return None
+    if (name := explicit_name(node)) is None: return None
+    return find_collation(name)
 
 
 def column_collation(node: Expr) -> str | None:

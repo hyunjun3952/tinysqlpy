@@ -1,6 +1,7 @@
 import unittest
+from unittest.mock import patch
 
-from tinysqlpy.evaluator import evaluate, sort_key
+from tinysqlpy.evaluator import evaluate, explicit_collation, sort_key
 from tinysqlpy.lexer import SQLError
 from tinysqlpy.parser import parse_expr
 
@@ -161,6 +162,11 @@ class CollationTest(EvaluatorTestCase):
             ("('a' COLLATE nocase) || 'b' = 'AB'", 1), ("'a' COLLATE nocase IS 'A'", 1), ("'a' COLLATE nocase IN ('A')", 1),
             ("'a' IN ('A' COLLATE nocase)", 0), ("'B' COLLATE nocase BETWEEN 'a' AND 'c'", 1), ("'A' COLLATE nocase", "A"),
         ])
+
+    def test_long_chain_looks_at_each_operand_once(self):
+        node = parse_expr("1" + " = 1" * 100)
+        with patch("tinysqlpy.evaluator.explicit_collation", wraps=explicit_collation) as spy: evaluate(node)
+        self.assertLessEqual(spy.call_count, 200)
 
     def test_unknown_collation(self):
         self.assert_error("'a' = 'a' COLLATE nope", "no such collation sequence: nope")
