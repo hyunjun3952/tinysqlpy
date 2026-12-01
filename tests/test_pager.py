@@ -3,6 +3,7 @@ import sqlite3
 import tempfile
 import unittest
 from typing import override
+from unittest.mock import patch
 
 from tinysqlpy.lexer import SQLError
 from tinysqlpy.pager import FREE_COUNT, PENDING_BYTE, Pager
@@ -52,6 +53,17 @@ class PageTest(PagerTestCase):
         pager.allocate(); pager.allocate(); pager.commit()
         pager.write(2, bytes(4096))
         self.assertEqual(pager.dirty, {})
+
+    def test_cache_limit(self):
+        for path, cached in [(self.path, 4), (None, 10)]:
+            with self.subTest(path=path), patch("tinysqlpy.pager.CACHE_PAGES", 4):
+                pager = self.pager(path)
+                pages = {number: bytes((number,)) * 4096 for number in [pager.allocate() for _ in range(10)][1:]}
+                for number, page in pages.items(): pager.write(number, page)
+                pager.commit()
+                self.assertEqual(len(pager.cache), cached)
+                self.assertEqual({number: pager.read(number) for number in pages}, pages)
+                self.assertEqual(len(pager.cache), cached)
 
     def test_missing_page(self):
         pager = self.pager()
