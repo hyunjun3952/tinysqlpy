@@ -432,7 +432,7 @@ class FileTest(FileTestCase):
         for path in (None, self.path):
             database = Database(path)
             database.execute("CREATE TABLE t(a)"); database.close(); database.close()
-            for sql in ["SELECT * FROM t", "INSERT INTO t VALUES (1)", "INSERT INTO t VALUES (1)"]:
+            for sql in ["SELECT * FROM t", "INSERT INTO t VALUES (1)"]:
                 with self.subTest(path=path, sql=sql), self.assertRaisesRegex(SQLError, "cannot operate on a closed database"):
                     database.execute(sql)
         self.assertEqual(self.sqlite("SELECT * FROM t"), [[]])
