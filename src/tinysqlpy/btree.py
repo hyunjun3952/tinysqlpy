@@ -35,6 +35,12 @@ def weight(node: Node, entry: Entry) -> int:
     return len(entry[1]) + 2 + (0 if node.leaf else len(encode_varint(entry[0])))
 
 
+def visit(number: int, seen: set[int]) -> int:
+    if number in seen: raise malformed()
+    seen.add(number)
+    return number
+
+
 class BTree:
     def __init__(self, pager: Pager, root: int) -> None: self.pager, self.root = pager, root
 
@@ -44,26 +50,28 @@ class BTree:
         tree.store(tree.root, Node(True, []))
         return tree
 
-    def scan(self) -> Iterator[tuple[int, bytes]]: yield from self.walk(self.root, 0)
+    def scan(self) -> Iterator[tuple[int, bytes]]: yield from self.walk(self.root, 0, set())
 
-    def walk(self, number: int, depth: int) -> Iterator[tuple[int, bytes]]:
-        node = self.load(number, MAX_INT, depth)
+    def walk(self, number: int, depth: int, seen: set[int]) -> Iterator[tuple[int, bytes]]:
+        node = self.load(visit(number, seen), MAX_INT, depth)
         for key, value in node.entries:
             if node.leaf: yield key, self.payload(value)
-            else: yield from self.walk(int.from_bytes(value), depth + 1)
+            else: yield from self.walk(int.from_bytes(value), depth + 1, seen)
 
     def put(self, rowid: int, payload: bytes) -> None: self.change_root(rowid, payload)
 
     def delete(self, rowid: int) -> None: self.change_root(rowid, None)
 
-    def destroy(self) -> None: self.destroy_page(self.root, 0)
+    def destroy(self) -> None:
+        pages: set[int] = set()
+        self.collect(self.root, 0, pages)
+        for number in sorted(pages): self.pager.free(number)
 
-    def destroy_page(self, number: int, depth: int) -> None:
-        node = self.load(number, MAX_INT, depth)
+    def collect(self, number: int, depth: int, pages: set[int]) -> None:
+        node = self.load(visit(number, pages), MAX_INT, depth)
         for _, value in node.entries:
-            if node.leaf: self.free_overflow(value)
-            else: self.destroy_page(int.from_bytes(value), depth + 1)
-        self.pager.free(number)
+            if not node.leaf: self.collect(int.from_bytes(value), depth + 1, pages); continue
+            for page, _ in self.overflow(value): visit(page, pages)
 
     def local_size(self, size: int) -> int:
         usable = self.pager.usable
