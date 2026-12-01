@@ -16,6 +16,7 @@ def encode_varint(number: int) -> bytes:
 
 
 def read_varint(data: bytes, offset: int) -> tuple[int, int]:
+    if offset < len(data) and (first := data[offset]) < 0x80: return first, offset + 1
     number = 0
     for index, byte in enumerate(data[offset:offset + 9]):
         if index == 8: return number << 8 | byte, offset + 9
