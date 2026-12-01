@@ -241,16 +241,17 @@ def require_supported(statement: CreateTable, table: Table) -> None:
 
 class Database:
     def __init__(self, path: str | None = None) -> None:
-        self.pager, self.stale = Pager(path), True
+        self.pager, self.stale, self.closed = Pager(path), True, False
         self.tables: dict[str, Table] = {}
         self.unsupported: dict[str, str] = {}
         self.other_names: dict[str, str] = {}
         try: self.transaction(self.load)
         except BaseException: self.close(); raise
 
-    def close(self) -> None: self.pager.close()
+    def close(self) -> None: self.closed = True; self.pager.close()
 
     def execute(self, sql: str) -> Rows | None:
+        if self.closed: raise SQLError("cannot operate on a closed database")
         statement = parse_stmt(sql)
         def action() -> Rows | None:
             if self.stale: self.load()
