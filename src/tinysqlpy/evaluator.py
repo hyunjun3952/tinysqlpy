@@ -7,7 +7,8 @@ from typing import Any
 
 from .keywords import Keyword as K
 from .lexer import SQLError
-from .nodes import Affinity, Binary, BoundColumn, Expr, Literal, Unary
+from .nodes import Affinity, Between, Binary, BoundColumn, Expr, In, Like, Literal, Unary
+from .patterns import glob_pattern, like_pattern
 from .tokens import TokenKind as T
 
 type Value = int | float | str | bytes | None
@@ -162,6 +163,27 @@ def compare(op: K | T, left: Expr, right: Expr, row: Record) -> Value:
     return binary(op, apply_affinity(walk(left, row), affinity), apply_affinity(walk(right, row), affinity))
 
 
+def contains(node: In, row: Record) -> int | None:
+    affinity = comparison_affinity(node.operand, Literal(None))
+    value = apply_affinity(walk(node.operand, row), affinity)
+    results = [binary(T.EQ, value, apply_affinity(walk(item, row), affinity)) for item in node.items]
+    if 1 in results: return 1
+    return None if None in results else 0
+
+
+def pattern_match(node: Like, row: Record) -> int | None:
+    if node.op not in (K.LIKE, K.GLOB): raise SQLError(f"unsupported operator: {node.op.name}")
+    if node.op is K.GLOB and node.escape is not None: raise SQLError("wrong number of arguments to function glob()")
+    escape = None
+    if node.escape is not None:
+        if (raw := walk(node.escape, row)) is None: return None
+        if len(escape := as_text(raw)) != 1: raise SQLError("ESCAPE expression must be a single character")
+    value, pattern = walk(node.operand, row), walk(node.pattern, row)
+    if value is None or pattern is None: return None
+    regex = like_pattern(as_text(pattern), escape) if node.op is K.LIKE else glob_pattern(as_text(pattern))
+    return int(regex.fullmatch(as_text(value)) is not None)
+
+
 def walk(node: Expr, row: Record) -> Value:
     match node:
         case Literal(value) if not isinstance(value, K): return value
@@ -170,6 +192,10 @@ def walk(node: Expr, row: Record) -> Value:
         case Unary(op, operand): return unary(op, walk(operand, row))
         case Binary(op, left, right) if op is K.IS or op in COMPARISONS: return compare(op, left, right, row)
         case Binary(op, left, right): return binary(op, walk(left, row), walk(right, row))
+        case Between(operand, low, high):
+            return logic(K.AND, compare(T.GTE, operand, low, row), compare(T.LTE, operand, high, row))
+        case In(): return contains(node, row)
+        case Like(): return pattern_match(node, row)
     raise SQLError(f"unsupported expression: {type(node).__name__}")
 
 

@@ -1,6 +1,6 @@
 from .keywords import Keyword as K
 from .lexer import SQLError
-from .nodes import Affinity, Binary, BoundColumn, Column, Expr, Literal, Param, Unary
+from .nodes import Affinity, Between, Binary, BoundColumn, Column, Expr, In, Like, Literal, Param, Unary
 from .table import ROWID_NAMES, Table, fold
 from .tokens import QuoteKind
 
@@ -34,17 +34,25 @@ def is_constant(node: Expr) -> bool:
         case Column(): return truth_name(node, None) is not None
         case Unary(_, operand): return is_constant(operand)
         case Binary(_, left, right): return is_constant(left) and is_constant(right)
+        case Between(operand, low, high): return all(map(is_constant, (operand, low, high)))
+        case In(operand, items): return all(map(is_constant, (operand, *items)))
+        case Like(_, operand, pattern, escape):
+            return all(is_constant(part) for part in (operand, pattern, escape) if part is not None)
     raise unsupported(node)
 
 
 def bind(node: Expr, table: Table | None, aliases: dict[str, Expr] | None = None) -> Expr:
     aliases = aliases or {}
+    def child(part: Expr) -> Expr: return bind(part, table, aliases)
     match node:
         case Literal(): return node
         case Column(): return resolve(node, table, aliases)
-        case Unary(op, operand): return Unary(op, bind(operand, table, aliases))
+        case Unary(op, operand): return Unary(op, child(operand))
         case Binary(K.IS, left, right) if (word := truth_name(right, table)) and word not in aliases:
-            tested = Unary(K.NOT, Unary(K.NOT, bind(left, table, aliases)))
-            return Binary(K.IS, tested, Literal(int(word == "true")))
-        case Binary(op, left, right): return Binary(op, bind(left, table, aliases), bind(right, table, aliases))
+            return Binary(K.IS, Unary(K.NOT, Unary(K.NOT, child(left))), Literal(int(word == "true")))
+        case Binary(op, left, right): return Binary(op, child(left), child(right))
+        case Between(operand, low, high): return Between(child(operand), child(low), child(high))
+        case In(operand, items): return In(child(operand), tuple(map(child, items)))
+        case Like(op, operand, pattern, escape):
+            return Like(op, child(operand), child(pattern), None if escape is None else child(escape))
     raise unsupported(node)

@@ -111,9 +111,48 @@ class ConcatTest(EvaluatorTestCase):
         ])
 
 
+class PredicateTest(EvaluatorTestCase):
+    def test_between(self):
+        self.assert_values([
+            ("1 BETWEEN 0 AND 2", 1), ("3 BETWEEN 0 AND 2", 0), ("1 NOT BETWEEN 0 AND 2", 0), ("NULL BETWEEN 0 AND 2", None),
+            ("1 BETWEEN NULL AND 0", 0), ("1 BETWEEN NULL AND 2", None),
+        ])
+
+    def test_in(self):
+        self.assert_values([
+            ("1 IN (2, 1)", 1), ("1 IN (2, 3)", 0), ("1 NOT IN (2, 3)", 1), ("1 IN (NULL, 1)", 1), ("1 IN (NULL, 2)", None),
+            ("NULL IN (1)", None), ("NULL IN ()", 0), ("NULL NOT IN ()", 1), ("1 IN ('1')", 0),
+        ])
+
+    def test_like(self):
+        self.assert_values([
+            ("'abc' LIKE 'ABC'", 1), ("'abc' LIKE 'a%'", 1), ("'abc' LIKE 'a_c'", 1), ("'abc' LIKE 'a_'", 0),
+            ("'abc' NOT LIKE '%b%'", 0), ("'a' || x'0a' || 'b' LIKE 'a_b'", 1), ("'ä' LIKE 'Ä'", 0), ("'a.c' LIKE 'a.c'", 1),
+            ("'abc' LIKE 'a.c'", 0), ("123 LIKE '1%'", 1), ("x'61' LIKE 'a'", 1), ("'' LIKE '%'", 1), ("'ab' LIKE '%ab%ab'", 0),
+            ("'a%' LIKE 'a!%' ESCAPE '!'", 1), ("'ab' LIKE 'a!%' ESCAPE '!'", 0), ("'a' LIKE 'a!' ESCAPE '!'", 0),
+            ("'%' LIKE '%%' ESCAPE '%'", 1), ("NULL LIKE 'a'", None), ("'a' LIKE NULL", None), ("'a' LIKE 'a' ESCAPE NULL", None),
+        ])
+
+    def test_glob(self):
+        self.assert_values([
+            ("'abc' GLOB 'a*'", 1), ("'abc' GLOB 'A*'", 0), ("'abc' GLOB 'a?c'", 1), ("'abc' NOT GLOB '*b*'", 0),
+            ("'b' GLOB '[a-c]'", 1), ("'b' GLOB '[^a-c]'", 0), ("']' GLOB '[]]'", 1), ("'-' GLOB '[]-a]'", 1),
+            ("'-' GLOB '[a-]'", 1), ("'z' GLOB '[z-a]'", 1), ("'a' GLOB '[z-a]'", 0), ("'a' GLOB '[^]'", 0),
+            ("'[' GLOB '['", 0), ("'^' GLOB '[a^]'", 1), ("'&' GLOB '[&&]'", 1), ("'*' GLOB '[*]'", 1), ("NULL GLOB '*'", None),
+        ])
+
+    def test_many_wildcards_finish(self):
+        self.assert_values([("'" + "a" * 5000 + "' LIKE '" + "%a" * 30 + "%b'", 0)])
+
+    def test_errors(self):
+        self.assert_error("'a' LIKE 'a' ESCAPE 'ab'", "ESCAPE expression must be a single character")
+        self.assert_error("'a' GLOB 'a' ESCAPE 'b'", "wrong number of arguments to function glob")
+        self.assert_error("'a' REGEXP 'a'", "unsupported operator: REGEXP")
+
+
 class UnsupportedTest(EvaluatorTestCase):
     def test_unsupported(self):
-        for sql in ["a", "?", "CURRENT_DATE", "1 IN (1)", "1 BETWEEN 0 AND 2", "'a' LIKE 'a'", "'a' COLLATE nocase"]:
+        for sql in ["a", "?", "CURRENT_DATE", "'a' COLLATE nocase"]:
             self.assert_error(sql, "unsupported expression")
         self.assert_error("'{}' -> 'a'", "unsupported operator")
 

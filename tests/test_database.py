@@ -124,6 +124,13 @@ class AffinityTest(DatabaseTestCase):
             self.assert_like_sqlite(f"SELECT rowid FROM t WHERE {condition}")
         self.assert_like_sqlite("SELECT i AS x FROM t WHERE x = '1'")
 
+    def test_predicates(self):
+        for condition in [
+            "i IN ('1')", "'1' IN (i)", "s IN (1)", "b IN ('1')", "rowid IN ('2', 3)", "+i IN ('1')", "i NOT IN ('1', NULL)",
+            "i BETWEEN '1' AND '1'", "s BETWEEN 1 AND 2", "'2' BETWEEN i AND r", "i LIKE '1'", "r LIKE '2.%'", "s GLOB '2*'",
+        ]:
+            self.assert_like_sqlite(f"SELECT rowid FROM t WHERE {condition}")
+
     def test_type_names(self):
         for type_name in [
             "BIGINT", "VARCHAR(10)", "CLOB", "BLOB", "DOUBLE PRECISION", "FLOATING POINT", "DECIMAL(10, 5)", "DATE",
@@ -162,7 +169,7 @@ class CreateTableTest(DatabaseTestCase):
         for default, message in [
             ("CURRENT_DATE", "unsupported expression: CURRENT_DATE"),
             ("CURRENT_TIMESTAMP", "unsupported expression: CURRENT_TIMESTAMP"),
-            ("(1 -> 2)", "unsupported operator: ARROW"), ("(1 BETWEEN 0 AND 2)", "unsupported expression: Between"),
+            ("(1 -> 2)", "unsupported operator: ARROW"), ("(1 REGEXP 2)", "unsupported operator: REGEXP"),
         ]:
             database = self.database([])
             with self.subTest(default=default):
