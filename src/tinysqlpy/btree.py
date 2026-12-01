@@ -12,7 +12,7 @@ from .values import MAX_INT
 
 INTERIOR, LEAF = 5, 13
 MAX_DEPTH = 20
-PARSED_PAGES = 256
+PARSED_BYTES = 1 << 20
 
 type Entry = tuple[int, bytes]
 
@@ -145,13 +145,14 @@ class BTree:
 
     def remember(self, key: tuple[bytes, int, int], parsed: Parsed) -> None:
         self.pager.parsed[key] = parsed
-        if len(self.pager.parsed) > PARSED_PAGES: self.pager.parsed.popitem(last=False)
+        while len(self.pager.parsed) > PARSED_BYTES // self.pager.page_size: self.pager.parsed.popitem(last=False)
 
     def load(self, number: int, bound: int, depth: int) -> Node:
         if depth > MAX_DEPTH: raise malformed()
         page, start = self.pager.read(number), page_start(number)
         if (parsed := self.pager.parsed.get(key := (page, start, self.pager.usable))) is None:
-            self.remember(key, parsed := self.parse(page, start))
+            parsed = self.parse(page, start)
+            if sum(len(value) for _, value in parsed[1]) <= self.pager.usable: self.remember(key, parsed)
         leaf, entries, right = parsed
         return Node(leaf, [*entries] if leaf else [*entries, (bound, right)])
 

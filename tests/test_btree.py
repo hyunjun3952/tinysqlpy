@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from typing import override
 
-from tinysqlpy.btree import BTree, Node
+from tinysqlpy.btree import PARSED_BYTES, BTree, Node
 from tinysqlpy.errors import SQLError
 from tinysqlpy.pager import FREE_COUNT, Pager
 from tinysqlpy.record import decode_record, encode_record
@@ -180,6 +180,34 @@ class SharedPageTest(unittest.TestCase):
         second = first[:2] + b"\x02" + first[3:]
         tree.store(tree.root, Node(True, [(1, first), (2, second)]))
         with self.assertRaisesRegex(SQLError, "malformed"): tree.destroy()
+
+
+class ParsedCacheTest(BTreeTestCase):
+    def test_cached_pages_are_limited_by_their_bytes(self):
+        for page_size in (512, 4096, 65536):
+            with self.subTest(page_size=page_size):
+                self.create(page_size)
+                self.sqlite(
+                    "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 9000) "
+                    "INSERT INTO t SELECT zeroblob(300) FROM n",
+                )
+                pager = self.pager()
+                self.assertEqual(len(list(BTree(pager, ROOT).scan())), 9000)
+                self.assertLessEqual(sum(len(page) for page, _, _ in pager.parsed), PARSED_BYTES)
+                self.assertTrue(pager.parsed)
+                pager.close()
+
+    def test_overlapping_cells_are_not_cached(self):
+        pager = Pager()
+        BTree.create(pager)
+        tree = BTree.create(pager)
+        cell = tree.make_cell(1, bytes(3000))
+        tree.store(tree.root, Node(True, [(1, cell)]))
+        page = bytearray(pager.read(tree.root))
+        page[3:5], page[10:12] = (2).to_bytes(2), page[8:10]
+        pager.write(tree.root, bytes(page)); pager.parsed.clear()
+        self.assertEqual([rowid for rowid, _ in tree.scan()], [1, 1])
+        self.assertFalse(pager.parsed)
 
 
 class SqliteFileTest(BTreeTestCase):
