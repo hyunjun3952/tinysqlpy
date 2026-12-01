@@ -290,7 +290,7 @@ class Database:
         aliases: dict[str, Expr] = {}
         for column in statement.columns:
             match column:
-                case Star() if table is not None:results.extend(table.bound(position) for position in range(len(table.columns)))
+                case Star() if table is not None: results.extend(map(table.bound, range(len(table.columns))))
                 case ResultColumn(expr, alias):
                     results.append(bound := bind(expr, table))
                     if alias is not None: aliases.setdefault(fold(alias), bound)
