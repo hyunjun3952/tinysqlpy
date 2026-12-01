@@ -23,7 +23,6 @@ def check_column(column: ColumnDef) -> None:
     if column.default is None: return
     require_shallow(column.default)
     if not is_constant(column.default): raise SQLError(f"default value of column [{column.name}] is not constant")
-    evaluate(bind(column.default, None))
 
 
 def generation_order(table: Table) -> list[tuple[int, Expr]]:
