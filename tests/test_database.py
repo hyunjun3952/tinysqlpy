@@ -457,6 +457,17 @@ class UnclosableFile(CrashingFile):
         raise OSError
 
 
+class InterruptedPages(dict[int, bytes]):
+    interrupted = False
+
+    @override
+    def clear(self):
+        super().clear()
+        if self.interrupted: return
+        self.interrupted = True
+        raise KeyboardInterrupt
+
+
 def failing_removal(_): return patch("os.remove", side_effect=OSError)
 
 
@@ -516,6 +527,13 @@ class JournalTest(FileTestCase):
             self.assertEqual(database.execute("SELECT * FROM t"), [])
             database.close()
         with patch.object(database.pager, "file", UnclosableFile(database.pager.file, 0)): database.pager.close()
+
+    def test_interrupt_at_the_end_of_a_commit(self):
+        database = self.file_database(["CREATE TABLE t(a)"])
+        with patch.object(database.pager, "dirty", InterruptedPages()), self.assertRaises(KeyboardInterrupt):
+            database.execute("CREATE TABLE u(a)")
+        for sql in ["CREATE TABLE v(a)", "INSERT INTO v VALUES (1)"]: database.execute(sql)
+        self.assert_file(database, ["SELECT * FROM u", "SELECT * FROM v"])
 
     def test_crash_leaves_a_hot_journal(self):
         database, _ = self.crashed_database(failing_removal)
