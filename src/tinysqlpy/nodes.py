@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum, auto
 
 from .keywords import Keyword as K
@@ -14,6 +14,11 @@ class Affinity(Enum):
     BLOB = auto()
 
 type Expr = Literal | Param | Column | BoundColumn | Unary | Binary | Collate | Between | In | Like | Row
+
+def explicit_name(node: Expr) -> str | None:
+    if isinstance(node, Collate): return node.collation
+    if isinstance(node, Unary | Binary): return node.explicit
+    return None
 
 @dataclass
 class Literal:  # constant value
@@ -39,12 +44,18 @@ class BoundColumn:  # column resolved to a row position
 class Unary:  # operator with one operand
     op: K | T
     operand: Expr
+    explicit: str | None = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None: self.explicit = explicit_name(self.operand)
 
 @dataclass
 class Binary:  # operator with two operands
     op: K | T
     left: Expr
     right: Expr
+    explicit: str | None = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None: self.explicit = explicit_name(self.left) or explicit_name(self.right)
 
 @dataclass
 class Collate:  # expression with a collate clause
