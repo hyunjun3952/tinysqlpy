@@ -26,7 +26,7 @@ exclude = ["*.py", "*.pyi"]
 
 [tool.pyrefly]
 preset = "strict"
-project-includes = ["src", "tests"]
+project-includes = ["src", "tests", "bench.py"]
 
 [[tool.pyrefly.sub-config]]
 matches = "tests/**"

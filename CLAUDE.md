@@ -25,6 +25,8 @@ uv run pre-commit install
 uv run pre-commit run --all-files
 uv run tinysqlpy
 uv run tinysqlpy test.db
+uv run python bench.py
+uv run python bench.py --rows 5000 --repeat 3
 uv build
 ```
 
