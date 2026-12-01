@@ -1,7 +1,7 @@
 import unittest
 
 from tinysqlpy.errors import SQLError
-from tinysqlpy.record import decode_record, encode_record, encode_varint, read_varint, signed
+from tinysqlpy.record import decode_record, encode_record, encode_varint, read_varint, signed, varint_size
 from tinysqlpy.values import MAX_INT, MIN_INT
 
 
@@ -21,6 +21,7 @@ class VarintTest(unittest.TestCase):
                     data = encode_varint(number)
                     value, end = read_varint(b"x" + data + b"y", 1)
                     self.assertEqual((signed(value), end), (signed(number & (1 << 64) - 1), len(data) + 1))
+                    self.assertEqual(varint_size(number), len(data))
 
     def test_truncated(self):
         for data in [b"", b"\x80", b"\xff" * 8]:

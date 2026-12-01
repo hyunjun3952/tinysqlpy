@@ -15,6 +15,9 @@ def encode_varint(number: int) -> bytes:
     return bytes(0x80 | number >> shift & 0x7f for shift in shifts) + bytes((number & 0x7f,))
 
 
+def varint_size(number: int) -> int: return (max(number.bit_length(), 1) + 6) // 7 if 0 <= number < 1 << 56 else 9
+
+
 def read_varint(data: bytes, offset: int) -> tuple[int, int]:
     if offset < len(data) and (first := data[offset]) < 0x80: return first, offset + 1
     number = 0

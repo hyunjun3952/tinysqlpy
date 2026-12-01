@@ -7,7 +7,7 @@ from operator import itemgetter, sub
 
 from .errors import malformed
 from .pager import Pager, Parsed
-from .record import encode_varint, read_varint, signed
+from .record import encode_varint, read_varint, signed, varint_size
 from .values import MAX_INT
 
 INTERIOR, LEAF = 5, 13
@@ -32,11 +32,12 @@ def cells(node: Node) -> Iterator[bytes]:
 
 
 def used(node: Node) -> int:
-    return (8 if node.leaf else 12) + sum(map(len, cells(node))) + 2 * (len(node.entries) - (not node.leaf))
+    if node.leaf: return 8 + sum(map(len, cells(node))) + 2 * len(node.entries)
+    return 12 + sum(6 + varint_size(key) for key, _ in node.entries[:-1])
 
 
 def weight(node: Node, entry: Entry) -> int:
-    return len(entry[1]) + 2 + (0 if node.leaf else len(encode_varint(entry[0])))
+    return len(entry[1]) + 2 + (0 if node.leaf else varint_size(entry[0]))
 
 
 def search(node: Node, rowid: int) -> int:
