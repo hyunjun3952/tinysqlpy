@@ -16,64 +16,64 @@ class Affinity(Enum):
 type Expr = Literal | Param | Column | BoundColumn | Unary | Binary | Collate | Between | In | Like | Row
 
 @dataclass
-class Literal:
+class Literal:  # constant value
     value: int | float | str | bytes | K | None
 
 @dataclass
-class Param:
+class Param:  # bind parameter such as ? or :name
     number: int
     name: str | None = None
 
 @dataclass
-class Column:
+class Column:  # column name not yet resolved
     parts: tuple[str, ...]
     quote: QuoteKind | None = None
 
 @dataclass
-class BoundColumn:
+class BoundColumn:  # column resolved to a row position
     index: int
     affinity: Affinity
 
 @dataclass
-class Unary:
+class Unary:  # operator with one operand
     op: K | T
     operand: Expr
 
 @dataclass
-class Binary:
+class Binary:  # operator with two operands
     op: K | T
     left: Expr
     right: Expr
 
 @dataclass
-class Collate:
+class Collate:  # expression with a collate clause
     operand: Expr
     collation: str
 
 @dataclass
-class Between:
+class Between:  # x between low and high
     operand: Expr
     low: Expr
     high: Expr
 
 @dataclass
-class In:
+class In:  # x in (a, b, ...)
     operand: Expr
     items: tuple[Expr, ...]
 
 @dataclass
-class Like:
+class Like:  # pattern match such as like or glob
     op: K
     operand: Expr
     pattern: Expr
     escape: Expr | None = None
 
 @dataclass
-class Row:
+class Row:  # row value such as (a, b)
     items: tuple[Expr, ...]
 
 @dataclass
-class ForeignKey:
+class ForeignKey:  # references clause
     table: str
     columns: tuple[str, ...] = ()
     on_delete: str | None = None
@@ -81,7 +81,7 @@ class ForeignKey:
     deferred: bool = False
 
 @dataclass
-class ColumnDef:
+class ColumnDef:  # column definition in create table
     name: str
     type_name: str | None = None
     not_null: bool = False
@@ -95,27 +95,27 @@ class ColumnDef:
     stored: bool = False
 
 @dataclass
-class CreateTable:
+class CreateTable:  # create table statement
     name: str
     columns: tuple[ColumnDef, ...]
     if_not_exists: bool = False
 
 @dataclass
-class Insert:
+class Insert:  # insert ... values statement
     table: str
     columns: tuple[str, ...]
     rows: tuple[tuple[Expr, ...], ...]
 
 @dataclass
-class Star: pass
+class Star: pass  # * in the select list
 
 @dataclass
-class ResultColumn:
+class ResultColumn:  # select list expression with optional alias
     expr: Expr
     alias: str | None = None
 
 @dataclass
-class Select:
+class Select:  # single-table select statement
     columns: tuple[ResultColumn | Star, ...]
     table: str | None = None
     where: Expr | None = None

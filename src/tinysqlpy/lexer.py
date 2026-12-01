@@ -25,10 +25,7 @@ class Lexer:
         self.src = text
         self.pos = 0
 
-    def peek(self) -> str | None:
-        return self.peek_at(0)
-
-    def peek_at(self, offset: int) -> str | None:
+    def peek(self, offset: int = 0) -> str | None:
         if (idx := self.pos + offset) >= len(self.src): return None
         return self.src[idx]
 
@@ -44,12 +41,12 @@ class Lexer:
             match self.peek():
                 case None: return
                 case " " | "\t" | "\n" | "\f" | "\r" | "\ufeff": self.pos += 1
-                case "-" if self.peek_at(1) == "-":
+                case "-" if self.peek(1) == "-":
                     self.pos += 2
                     while self.peek() not in (None, "\n"): self.pos += 1
-                case "/" if self.peek_at(1) == "*":
+                case "/" if self.peek(1) == "*":
                     self.pos += 2
-                    while self.peek() is not None and (self.peek(), self.peek_at(1)) != ("*", "/"): self.pos += 1
+                    while self.peek() is not None and (self.peek(), self.peek(1)) != ("*", "/"): self.pos += 1
                     if self.peek() is not None: self.pos += 2
                 case _: return
 
@@ -61,15 +58,7 @@ class Lexer:
 
     def unrecognized(self, start: int) -> SQLError: return SQLError(f'unrecognized token: "{self.src[start:self.pos]}"')
 
-    def string_literal(self) -> str:
-        start = self.pos; self.pos += 1; value = []
-        while (c := self.take_char()) is not None:
-            if c != "'": value.append(c); continue
-            if self.peek() != "'": return "".join(value)
-            value.append(c); self.pos += 1
-        raise self.unrecognized(start)
-
-    def quoted_ident(self, delimiter: str) -> str:
+    def quoted(self, delimiter: str) -> str:
         start = self.pos; self.pos += 1; value = []
         while (c := self.take_char()) is not None:
             if c != delimiter: value.append(c); continue
@@ -132,13 +121,13 @@ class Lexer:
         raise self.unrecognized(start)
 
     def next_kind(self, c: str) -> tuple[TokenKind, object]:
-        next_c = self.peek_at(1) or ""
+        next_c = self.peek(1) or ""
         match c:
-            case "'": return TokenKind.STR, self.string_literal()
+            case "'": return TokenKind.STR, self.quoted("'")
             case "x" | "X" if next_c == "'": return TokenKind.BLOB, self.blob_literal()
-            case '"': return TokenKind.QUOTED_IDENT, (self.quoted_ident('"'), QuoteKind.DOUBLE)
-            case "`": return TokenKind.QUOTED_IDENT, (self.quoted_ident("`"), QuoteKind.BACKTICK)
-            case "[": return TokenKind.QUOTED_IDENT, (self.quoted_ident("]"), QuoteKind.BRACKET)
+            case '"': return TokenKind.QUOTED_IDENT, (self.quoted('"'), QuoteKind.DOUBLE)
+            case "`": return TokenKind.QUOTED_IDENT, (self.quoted("`"), QuoteKind.BACKTICK)
+            case "[": return TokenKind.QUOTED_IDENT, (self.quoted("]"), QuoteKind.BRACKET)
             case "?" | ":" | "@" | "$": return TokenKind.PARAM, self.bind_param(c)
             case _ if c in "0123456789" or (c == "." and "0" <= next_c <= "9"):
                 return (TokenKind.REAL if isinstance(value := self.number(), float) else TokenKind.INTEGER), value

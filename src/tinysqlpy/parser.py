@@ -1,8 +1,8 @@
 from collections.abc import Callable
 from typing import cast
 
+from .keywords import JOIN_KEYWORDS, RESERVED_KEYWORDS
 from .keywords import Keyword as K
-from .keywords import can_be_identifier, is_join_keyword
 from .lexer import MAX_PARAM_NUMBER, Lexer, SQLError
 from .nodes import (
     Between,
@@ -142,7 +142,7 @@ class Parser:
             case T.IDENT: text = token.text(self.src)
             case T.QUOTED_IDENT: text = token.value[0]
             case T.STR: text = token.value
-            case T.KEYWORD if can_be_identifier(token.value): text = token.text(self.src)
+            case T.KEYWORD if token.value not in RESERVED_KEYWORDS: text = token.text(self.src)
             case _: raise self.error()
         self.advance()
         return text
@@ -203,11 +203,8 @@ class Parser:
     def create_table(self) -> CreateTable:
         self.expect(K.CREATE); self.expect(K.TABLE)
         if if_not_exists := self.accept(K.IF) is not None: self.expect(K.NOT); self.expect(K.EXISTS)
-        name = self.name(); self.expect(T.LPAREN)
-        columns = [self.column_def()]
-        while self.accept(T.COMMA): columns.append(self.column_def())
-        self.expect(T.RPAREN)
-        return CreateTable(name, tuple(columns), if_not_exists)
+        name = self.name(); columns = self.parenthesized(self.column_def)
+        return CreateTable(name, columns, if_not_exists)
 
     def column_def(self) -> ColumnDef:
         column = ColumnDef(self.name(), self.type_name())
@@ -243,10 +240,7 @@ class Parser:
 
     def foreign_key(self) -> ForeignKey:
         key = ForeignKey(self.name())
-        if self.accept(T.LPAREN):
-            columns = [self.name()]
-            while self.accept(T.COMMA): columns.append(self.name())
-            self.expect(T.RPAREN); key.columns = tuple(columns)
+        if self.peek().kind is T.LPAREN: key.columns = self.parenthesized(self.name)
         while True:
             if self.accept(K.MATCH): self.name(); continue
             if not self.accept(K.ON): return key
@@ -275,7 +269,7 @@ class Parser:
     def is_word(self) -> bool:
         if (token := self.peek()).kind in (T.IDENT, T.QUOTED_IDENT): return True
         if token.kind is not T.KEYWORD or token.value is K.INDEXED: return False
-        return can_be_identifier(token.value) and not is_join_keyword(token.value)
+        return token.value not in RESERVED_KEYWORDS and token.value not in JOIN_KEYWORDS
 
     def type_name(self) -> str | None:
         start = self.pos

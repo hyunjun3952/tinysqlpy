@@ -1,6 +1,6 @@
 import unittest
 
-from tinysqlpy.keywords import Keyword, as_str, can_be_identifier, is_join_keyword, is_reserved, lookup
+from tinysqlpy.keywords import JOIN_KEYWORDS, RESERVED_KEYWORDS, Keyword, lookup
 
 
 class LookupTest(unittest.TestCase):
@@ -22,27 +22,22 @@ class LookupTest(unittest.TestCase):
 
 
 class KeywordPropertyTest(unittest.TestCase):
-    def test_as_str(self):
-        self.assertEqual(as_str(Keyword.CURRENT_DATE), "CURRENT_DATE")
-
     def test_reserved(self):
         for keyword in [Keyword.ADD, Keyword.SELECT, Keyword.FROM, Keyword.WHERE, Keyword.NOTHING]:
             with self.subTest(keyword=keyword):
-                self.assertTrue(is_reserved(keyword))
-                self.assertFalse(can_be_identifier(keyword))
+                self.assertIn(keyword, RESERVED_KEYWORDS)
 
     def test_not_reserved(self):
         for keyword in [Keyword.ABORT, Keyword.KEY, Keyword.LEFT, Keyword.ROW, Keyword.WITH, Keyword.WITHOUT]:
             with self.subTest(keyword=keyword):
-                self.assertFalse(is_reserved(keyword))
-                self.assertTrue(can_be_identifier(keyword))
+                self.assertNotIn(keyword, RESERVED_KEYWORDS)
 
     def test_reserved_count(self):
-        self.assertEqual(sum(map(is_reserved, Keyword)), 58)
+        self.assertEqual(len(RESERVED_KEYWORDS), 58)
 
     def test_join_keywords(self):
         self.assertEqual(
-            {keyword.name for keyword in Keyword if is_join_keyword(keyword)},
+            {keyword.name for keyword in JOIN_KEYWORDS},
             {"NATURAL", "LEFT", "RIGHT", "FULL", "INNER", "OUTER", "CROSS"},
         )
 
