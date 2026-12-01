@@ -7,15 +7,15 @@
 - [x] `rowid`를 직접 지정하는 `INSERT`
 - [x] 식 평가: `IN`, `BETWEEN`, `LIKE`, `GLOB`
 
-## 2. 문장 넓히기 (다음 작업)
+## 2. 문장 넓히기 (완료)
 
-- [ ] `DROP TABLE`
-- [ ] `UPDATE`
-- [ ] `DELETE`
-- [ ] `ORDER BY`
-- [ ] `LIMIT`
+- [x] `DROP TABLE`
+- [x] `UPDATE`
+- [x] `DELETE`
+- [x] `ORDER BY`
+- [x] `LIMIT`
 
-## 3. 저장 계층 (Python)
+## 3. 저장 계층 (Python) (다음 작업)
 
 메모리의 `Table`을 교체한다.
 
