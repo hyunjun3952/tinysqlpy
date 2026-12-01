@@ -150,9 +150,22 @@ class PredicateTest(EvaluatorTestCase):
         self.assert_error("'a' REGEXP 'a'", "unsupported operator: REGEXP")
 
 
+class CollationTest(EvaluatorTestCase):
+    def test_collate(self):
+        self.assert_values([
+            ("'a' = 'A'", 0), ("'a' = 'A' COLLATE nocase", 1), ("'a' COLLATE NOCASE = 'A'", 1), ("'ä' = 'Ä' COLLATE nocase", 0),
+            ("'a' = 'a  ' COLLATE rtrim", 1), ("'a' = ' a' COLLATE rtrim", 0), ("'a' COLLATE binary = 'A' COLLATE nocase", 0),
+            ("('a' COLLATE nocase) || 'b' = 'AB'", 1), ("'a' COLLATE nocase IS 'A'", 1), ("'a' COLLATE nocase IN ('A')", 1),
+            ("'a' IN ('A' COLLATE nocase)", 0), ("'B' COLLATE nocase BETWEEN 'a' AND 'c'", 1), ("'A' COLLATE nocase", "A"),
+        ])
+
+    def test_unknown_collation(self):
+        self.assert_error("'a' = 'a' COLLATE nope", "no such collation sequence: nope")
+
+
 class UnsupportedTest(EvaluatorTestCase):
     def test_unsupported(self):
-        for sql in ["a", "?", "CURRENT_DATE", "'a' COLLATE nocase"]:
+        for sql in ["a", "?", "CURRENT_DATE"]:
             self.assert_error(sql, "unsupported expression")
         self.assert_error("'{}' -> 'a'", "unsupported operator")
 

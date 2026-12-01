@@ -1,7 +1,8 @@
+from .evaluator import find_collation, fold
 from .keywords import Keyword as K
 from .lexer import SQLError
-from .nodes import Affinity, Between, Binary, BoundColumn, Column, Expr, In, Like, Literal, Param, Unary
-from .table import ROWID_NAMES, Table, fold
+from .nodes import Affinity, Between, Binary, BoundColumn, Collate, Column, Expr, In, Like, Literal, Param, Unary
+from .table import ROWID_NAMES, Table
 from .tokens import QuoteKind
 
 
@@ -32,7 +33,7 @@ def is_constant(node: Expr) -> bool:
         case Literal(): return True
         case Param(): return False
         case Column(): return truth_name(node, None) is not None
-        case Unary(_, operand): return is_constant(operand)
+        case Unary(_, operand) | Collate(operand): return is_constant(operand)
         case Binary(_, left, right): return is_constant(left) and is_constant(right)
         case Between(operand, low, high): return all(map(is_constant, (operand, low, high)))
         case In(operand, items): return all(map(is_constant, (operand, *items)))
@@ -51,6 +52,7 @@ def bind(node: Expr, table: Table | None, aliases: dict[str, Expr] | None = None
         case Binary(K.IS, left, right) if (word := truth_name(right, table)) and word not in aliases:
             return Binary(K.IS, Unary(K.NOT, Unary(K.NOT, child(left))), Literal(int(word == "true")))
         case Binary(op, left, right): return Binary(op, child(left), child(right))
+        case Collate(operand, name): return Collate(child(operand), find_collation(name))
         case Between(operand, low, high): return Between(child(operand), child(low), child(high))
         case In(operand, items): return In(child(operand), tuple(map(child, items)))
         case Like(op, operand, pattern, escape):

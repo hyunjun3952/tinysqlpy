@@ -1,9 +1,9 @@
 from .binder import bind, is_constant
-from .evaluator import Record, apply_affinity, evaluate, truth
+from .evaluator import Record, apply_affinity, evaluate, fold, truth
 from .lexer import SQLError
 from .nodes import ColumnDef, CreateTable, Expr, Insert, Literal, ResultColumn, Select, Star
 from .parser import parse_stmt
-from .table import ROWID_NAMES, Table, fold
+from .table import ROWID_NAMES, Table
 
 type Rows = list[Record]
 
@@ -11,7 +11,7 @@ type Rows = list[Record]
 def check_column(column: ColumnDef) -> None:
     unsupported = {
         "PRIMARY KEY": column.primary_key, "UNIQUE": column.unique, "CHECK": column.checks,
-        "COLLATE": column.collation is not None, "generated column": column.generated is not None,
+        "generated column": column.generated is not None,
     }
     for label, used in unsupported.items():
         if used: raise SQLError(f"unsupported constraint: {label}")

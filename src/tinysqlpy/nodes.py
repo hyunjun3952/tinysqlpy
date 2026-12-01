@@ -33,6 +33,7 @@ class Column:  # column name not yet resolved
 class BoundColumn:  # column resolved to a row position
     index: int
     affinity: Affinity
+    collation: str = "binary"
 
 @dataclass
 class Unary:  # operator with one operand

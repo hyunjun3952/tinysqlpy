@@ -144,6 +144,26 @@ class AffinityTest(DatabaseTestCase):
                 self.assertEqual(typed(database.execute(select)), typed(reference.execute(select).fetchall()))
 
 
+class CollationTest(DatabaseTestCase):
+    setup = [
+        "CREATE TABLE t(n TEXT COLLATE NOCASE, r COLLATE rtrim, b)",
+        "INSERT INTO t VALUES ('abc', 'abc  ', 'ABC'), ('ABD', 'abd', 'abd')",
+    ]
+
+    def test_comparisons(self):
+        for condition in [
+            "n = 'ABC'", "'ABC' = n", "+n = 'ABC'", "n || '' = 'ABC'", "r = 'abc'", "b = 'abc'", "n = b", "b = n", "r = b",
+            "n = r", "b = 'abc' COLLATE nocase", "n = 'ABC' COLLATE binary", "n IN ('ABC')", "'ABC' IN (n)", "n < 'ABD'",
+            "n BETWEEN 'ABC' AND 'ABC'", "'abc' BETWEEN n AND b", "n IS 'ABC'", "n LIKE 'abc'", "n GLOB 'abc'",
+        ]:
+            self.assert_like_sqlite(f"SELECT rowid FROM t WHERE {condition}")
+        self.assert_like_sqlite("SELECT n AS x FROM t WHERE x = 'ABC'")
+
+    def test_errors(self):
+        for sql in ["CREATE TABLE u(a COLLATE nope)", "SELECT rowid FROM t WHERE n = 'a' COLLATE nope"]:
+            self.assert_like_sqlite(sql)
+
+
 class CreateTableTest(DatabaseTestCase):
     def test_create(self):
         for sql in [
@@ -160,7 +180,7 @@ class CreateTableTest(DatabaseTestCase):
 
     def test_unsupported_constraints(self):
         for constraint, label in [
-            ("PRIMARY KEY", "PRIMARY KEY"), ("UNIQUE", "UNIQUE"), ("CHECK (1)", "CHECK"), ("COLLATE nocase", "COLLATE"),
+            ("PRIMARY KEY", "PRIMARY KEY"), ("UNIQUE", "UNIQUE"), ("CHECK (1)", "CHECK"),
             ("AS (1)", "generated column"),
         ]:
             self.assert_error(f"CREATE TABLE u(a {constraint})", f"unsupported constraint: {label}")

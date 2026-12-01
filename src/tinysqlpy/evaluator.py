@@ -7,7 +7,7 @@ from typing import Any
 
 from .keywords import Keyword as K
 from .lexer import SQLError
-from .nodes import Affinity, Between, Binary, BoundColumn, Expr, In, Like, Literal, Unary
+from .nodes import Affinity, Between, Binary, BoundColumn, Collate, Expr, In, Like, Literal, Unary
 from .patterns import glob_pattern, like_pattern
 from .tokens import TokenKind as T
 
@@ -23,6 +23,20 @@ COMPARISONS: dict[K | T, Callable[[Any, Any], Any]] = {
 ARITHMETIC = {T.PLUS: operator.add, T.MINUS: operator.sub, T.STAR: operator.mul, T.SLASH: operator.truediv}
 BITWISE = {T.AMP, T.PIPE, T.SHL, T.SHR}
 NUMERIC_AFFINITIES = {Affinity.NUMERIC, Affinity.INTEGER, Affinity.REAL}
+
+
+def fold(name: str) -> str: return name.encode(errors="surrogatepass").lower().decode(errors="surrogatepass")
+
+
+COLLATIONS: dict[str, Callable[[str], str]] = {"binary": str, "nocase": fold, "rtrim": lambda text: text.rstrip(" ")}
+
+
+def find_collation(name: str) -> str:
+    if (key := fold(name)) in COLLATIONS: return key
+    raise SQLError(f"no such collation sequence: {name}")
+
+
+def collate(value: Value, collation: str) -> Value: return COLLATIONS[collation](value) if isinstance(value, str) else value
 
 
 def clamp(number: int | float) -> int | float: return max(MIN_INT, min(MAX_INT, number))
@@ -151,22 +165,51 @@ def apply_affinity(value: Value, affinity: Affinity) -> Value:
     return number
 
 
+def skip_collate(node: Expr) -> Expr: return skip_collate(node.operand) if isinstance(node, Collate) else node
+
+
 def comparison_affinity(left: Expr, right: Expr) -> Affinity:
-    found = [node.affinity for node in (left, right) if isinstance(node, BoundColumn)]
+    found = [node.affinity for node in map(skip_collate, (left, right)) if isinstance(node, BoundColumn)]
     if NUMERIC_AFFINITIES.intersection(found): return Affinity.NUMERIC
     if found == [Affinity.TEXT]: return Affinity.TEXT
     return Affinity.BLOB
 
 
+def explicit_collation(node: Expr) -> str | None:
+    match node:
+        case Collate(_, name): return find_collation(name)
+        case Unary(_, operand): return explicit_collation(operand)
+        case Binary(_, left, right): return explicit_collation(left) or explicit_collation(right)
+        case _: return None
+
+
+def column_collation(node: Expr) -> str | None:
+    match node:
+        case BoundColumn(): return node.collation
+        case Unary(T.PLUS, operand): return column_collation(operand)
+        case _: return None
+
+
+def comparison_collation(left: Expr, right: Expr) -> str:
+    return (
+        explicit_collation(left) or explicit_collation(right) or column_collation(left) or column_collation(right) or "binary"
+    )
+
+
+def converted(node: Expr, affinity: Affinity, collation: str, row: Record) -> Value:
+    return collate(apply_affinity(walk(node, row), affinity), collation)
+
+
 def compare(op: K | T, left: Expr, right: Expr, row: Record) -> Value:
-    affinity = comparison_affinity(left, right)
-    return binary(op, apply_affinity(walk(left, row), affinity), apply_affinity(walk(right, row), affinity))
+    affinity, collation = comparison_affinity(left, right), comparison_collation(left, right)
+    return binary(op, converted(left, affinity, collation, row), converted(right, affinity, collation, row))
 
 
 def contains(node: In, row: Record) -> int | None:
     affinity = comparison_affinity(node.operand, Literal(None))
-    value = apply_affinity(walk(node.operand, row), affinity)
-    results = [binary(T.EQ, value, apply_affinity(walk(item, row), affinity)) for item in node.items]
+    collation = comparison_collation(node.operand, Literal(None))
+    value = converted(node.operand, affinity, collation, row)
+    results = [binary(T.EQ, value, converted(item, affinity, collation, row)) for item in node.items]
     if 1 in results: return 1
     return None if None in results else 0
 
@@ -188,7 +231,8 @@ def walk(node: Expr, row: Record) -> Value:
     match node:
         case Literal(value) if not isinstance(value, K): return value
         case Literal(K() as keyword): raise SQLError(f"unsupported expression: {keyword.name}")
-        case BoundColumn(index, _): return row[index]
+        case BoundColumn(index): return row[index]
+        case Collate(operand): return walk(operand, row)
         case Unary(op, operand): return unary(op, walk(operand, row))
         case Binary(op, left, right) if op is K.IS or op in COMPARISONS: return compare(op, left, right, row)
         case Binary(op, left, right): return binary(op, walk(left, row), walk(right, row))
