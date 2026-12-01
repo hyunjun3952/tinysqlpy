@@ -148,5 +148,7 @@ class Select:  # single-table select statement
     table: str | None = None
     where: Expr | None = None
     order_by: tuple[OrderTerm, ...] = ()
+    limit: Expr | None = None
+    offset: Expr | None = None
 
 type Stmt = CreateTable | DropTable | Insert | Update | Delete | Select

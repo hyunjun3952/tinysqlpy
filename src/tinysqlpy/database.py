@@ -193,6 +193,12 @@ def sort_rows(rows: list[Record], term: OrderTerm, expr: Expr) -> None:
     rows.sort(key=key, reverse=term.descending)
 
 
+def limit_rows(rows: list[Record], limit: Expr | None, offset: Expr | None) -> list[Record]:
+    start = 0 if offset is None else max(require_integer(evaluate(offset)), 0)
+    if limit is None or (count := require_integer(evaluate(limit))) < 0: return rows[start:]
+    return rows[start:start + count]
+
+
 class Database:
     def __init__(self) -> None: self.tables: dict[str, Table] = {}
 
@@ -296,7 +302,8 @@ class Database:
             (term, bind_order(term.expr, number, table, results, aliases))
             for number, term in enumerate(statement.order_by, 1)
         ]
+        limit, offset = bind_optional(statement.limit, None), bind_optional(statement.offset, None)
         source = [()] if table is None else ((rowid, *values) for rowid, values in table.scan())
         rows: list[Record] = [row for row in source if matches(where, row)]
         for term, expr in reversed(order): sort_rows(rows, term, expr)
-        return [tuple(evaluate(result, row) for result in results) for row in rows]
+        return [tuple(evaluate(result, row) for result in results) for row in limit_rows(rows, limit, offset)]

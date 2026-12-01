@@ -253,6 +253,21 @@ class SelectTest(ParserTestCase):
         for sql in ["SELECT a ORDER", "SELECT a ORDER BY", "SELECT a ORDER BY a,", "SELECT a ORDER BY a NULLS"]:
             self.assert_error(sql, "incomplete input")
 
+    def test_limit(self):
+        one, two = Literal(1), Literal(2)
+        for text, limit, offset in [("LIMIT 1", one, None), ("LIMIT 1 OFFSET 2", one, two), ("limit 2, 1", one, two)]:
+            with self.subTest(text=text):
+                self.assertEqual(parse_stmt(f"SELECT * FROM t {text}"), Select((Star(),), "t", limit=limit, offset=offset))
+
+    def test_limit_errors(self):
+        for sql, near in [
+            ("SELECT 1 LIMIT 1 ORDER BY 1", "ORDER"), ("SELECT 1 OFFSET 1 x", "1"), ("SELECT 1 LIMIT 1, 2 OFFSET 3", "OFFSET"),
+            ("SELECT 1 LIMIT 1 LIMIT 2", "LIMIT"),
+        ]:
+            self.assert_error(sql, f'near "{near}": syntax error')
+        for sql in ["SELECT 1 LIMIT", "SELECT 1 LIMIT 1 OFFSET", "SELECT 1 LIMIT 1,"]:
+            self.assert_error(sql, "incomplete input")
+
     def test_alias(self):
         for text, alias in [
             ("AS b", "b"), ("b", "b"), ('"b c"', "b c"), ("AS 'b'", "b"), ("'b'", "b"), ("key", "key"), ("AS left", "left"),

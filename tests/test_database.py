@@ -114,6 +114,29 @@ class OrderByTest(DatabaseTestCase):
             self.assert_like_sqlite(sql)
 
 
+class LimitTest(DatabaseTestCase):
+    def test_limit(self):
+        for clause in [
+            "LIMIT 2", "LIMIT 0", "LIMIT -1", "LIMIT 100", "LIMIT 2 OFFSET 1", "LIMIT 1, 2", "LIMIT -1 OFFSET 2",
+            "LIMIT 2 OFFSET -5", "LIMIT 2 OFFSET 100", "LIMIT 9223372036854775807 OFFSET 1", "LIMIT 1 + 1", "LIMIT '2'",
+            "LIMIT 2.0", "LIMIT true", "ORDER BY a DESC LIMIT 2", "WHERE a > 1 ORDER BY a DESC LIMIT 1 OFFSET 1",
+        ]:
+            self.assert_like_sqlite(f"SELECT a FROM t {clause}")
+        for sql in ["SELECT 1 LIMIT 1", "SELECT 1 LIMIT 0", "SELECT 1 LIMIT 1 OFFSET 1"]:
+            self.assert_like_sqlite(sql)
+
+    def test_errors(self):
+        for clause in [
+            "LIMIT 2.5", "LIMIT NULL", "LIMIT 'x'", "LIMIT x'32'", "LIMIT 1 OFFSET NULL", "LIMIT 1 OFFSET 1.5", "LIMIT a",
+            "LIMIT 1 OFFSET a", "LIMIT x", "LIMIT 9223372036854775808",
+        ]:
+            self.assert_like_sqlite(f"SELECT a FROM t {clause}")
+        self.assert_like_sqlite("SELECT a AS n FROM t LIMIT n")
+
+    def test_skipped_rows_are_not_evaluated(self):
+        self.assert_rows([("SELECT 'q' LIKE 'q' ESCAPE b FROM t LIMIT 1", [(1,)])])
+
+
 class InsertTest(DatabaseTestCase):
     def test_insert(self):
         for sql in [

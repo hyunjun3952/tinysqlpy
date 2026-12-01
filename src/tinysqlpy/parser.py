@@ -200,7 +200,14 @@ class Parser:
         self.expect(K.SELECT)
         columns = self.comma_list(self.result_column)
         table = self.name() if self.accept(K.FROM) else None
-        return Select(columns, table, self.where(), self.order_by())
+        return Select(columns, table, self.where(), self.order_by(), *self.limit())
+
+    def limit(self) -> tuple[Expr | None, Expr | None]:
+        if not self.accept(K.LIMIT): return None, None
+        first = self.expr()
+        if self.accept(K.OFFSET): return first, self.expr()
+        if self.accept(T.COMMA): return self.expr(), first
+        return first, None
 
     def order_by(self) -> tuple[OrderTerm, ...]:
         if not self.accept(K.ORDER): return ()
