@@ -287,6 +287,8 @@ class Database:
         self.pager.open()
         if not self.pager.size: BTree.create(self.pager); self.pager.commit()
         rows = [schema_row(payload) for _, payload in self.schema().scan()]
+        roots = [root for kind, _, _, root, _ in rows if kind in ("table", "index") and root]
+        if len(set(roots)) != len(roots): raise malformed()
         guarded = {fold(owner) for kind, _, owner, _, _ in rows if kind in ("index", "trigger")}
         self.tables.clear(); self.unsupported.clear()
         self.other_names = {fold(name): kind for kind, name, _, _, _ in rows if kind in ("index", "view")}
