@@ -223,7 +223,10 @@ class Parser:
                 case K.DEFAULT: self.advance(); column.default = self.default_value()
                 case K.CONSTRAINT: self.advance(); constraint = self.name()
                 case K.CHECK: self.advance(); column.checks += (self.check(constraint),)
-                case K.COLLATE: self.advance(); column.collation = self.collation_name()
+                case K.COLLATE:
+                    self.advance()
+                    if not (self.is_word() or self.peek().kind is T.STR): raise self.error()
+                    column.collation = self.name()
                 case K.REFERENCES: self.advance(); column.references += (self.foreign_key(),)
                 case K.DEFERRABLE: self.defer_clause(column, negated=False)
                 case K.GENERATED: self.advance(); self.expect(K.ALWAYS); self.expect(K.AS); self.generated(column)
@@ -233,10 +236,6 @@ class Parser:
     def check(self, name: str | None) -> Check:
         start = self.pos + 1; expr = self.wrapped()
         return Check(expr, name or self.src[self.tokens[start].start:self.tokens[self.pos - 2].end])
-
-    def collation_name(self) -> str:
-        if not (self.is_word() or self.peek().kind is T.STR): raise self.error()
-        return self.name()
 
     def generated(self, column: ColumnDef) -> None:
         column.generated = self.wrapped()
