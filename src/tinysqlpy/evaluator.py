@@ -14,7 +14,7 @@ from .tokens import TokenKind as T
 type Value = int | float | str | bytes | None
 type Record = tuple[Value, ...]
 
-MIN_INT, MAX_INT = -(1 << 63), (1 << 63) - 1
+MIN_INT, MAX_INT = -(1 << 63), (1 << 63) - 1 # i64 range
 NUMBER_PREFIX = re.compile(r"[ \t\n\v\f\r]*([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)")
 NUMBER_TEXT = re.compile(NUMBER_PREFIX.pattern + r"[ \t\n\v\f\r]*")
 INTEGER_PREFIX = re.compile(r"[ \t\n\v\f\r]*([+-]?[0-9]+)")
