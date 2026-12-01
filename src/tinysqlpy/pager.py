@@ -3,6 +3,7 @@ import struct
 from collections import OrderedDict
 from collections.abc import Iterator
 from contextlib import suppress
+from io import FileIO
 from typing import IO
 
 from .errors import SQLError, malformed
@@ -112,6 +113,8 @@ class Pager:
     def __init__(self, path: str | None = None) -> None:
         self.path = None if path is None else os.path.realpath(path)
         self.file: IO[bytes] | None = None
+        self.watch: FileIO | None = None
+        self.identity: os.stat_result | None = None
         self.create = True
         self.page_size = self.usable = PAGE_SIZE
         self.size = self.committed = 0
@@ -128,6 +131,8 @@ class Pager:
         self.size = self.committed = 0
         self.counter = b""
         try:
+            self.watch = FileIO(self.path)
+            self.identity = os.fstat(self.watch.fileno())
             journal = f"{self.path}-journal"
             if self.file.writable(): recover(journal, self.file)
             elif hot_journal(journal): raise read_only()
@@ -155,15 +160,17 @@ class Pager:
         self.counter = header[24:28]
 
     def modified(self) -> bool:
-        if self.path is None: return False
-        with open(self.path, "rb") as file: file.seek(24); counter = file.read(4)
-        if counter == self.counter: return False
+        if self.path is None or self.watch is None or self.identity is None: return False
+        same_file = os.path.samestat(os.stat(self.path), self.identity)
+        self.watch.seek(24)
+        if same_file and self.watch.read(4) == self.counter: return False
         if hot_journal(f"{self.path}-journal"): raise SQLError("database is locked")
         return True
 
     def close(self) -> None:
-        if self.file is None: return
-        with suppress(OSError): self.file.close()
+        for file in (self.watch, self.file):
+            if file is None: continue
+            with suppress(OSError): file.close()
 
     def read(self, number: int) -> bytes:
         if not 1 <= number <= self.size: raise malformed()

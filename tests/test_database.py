@@ -465,6 +465,18 @@ class FileTest(FileTestCase):
         database.execute("INSERT INTO t VALUES (4)")
         self.assert_file(database, ["SELECT * FROM t", "SELECT * FROM u"])
 
+    @unittest.skipIf(os.name == "nt", "an open file cannot be replaced on Windows")
+    def test_replaced_file_is_seen(self):
+        database = self.file_database(["CREATE TABLE t(a)"])
+        replacement = f"{self.path}.new"
+        shutil.copy(self.path, replacement)
+        connection = sqlite3.connect(replacement, isolation_level=None)
+        connection.execute("INSERT INTO t VALUES (1)"); connection.close()
+        with open(self.path, "rb") as old, open(replacement, "r+b") as new:
+            old.seek(24); new.seek(24); new.write(old.read(4))
+        os.replace(replacement, self.path)
+        self.assertEqual(database.execute("SELECT * FROM t"), [(1,)])
+
     def test_changed_file_with_a_journal_is_locked(self):
         database = self.file_database(["CREATE TABLE t(a)"])
         self.sqlite("INSERT INTO t VALUES (1)")
