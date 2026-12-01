@@ -613,7 +613,8 @@ class JournalTest(FileTestCase):
                     database.execute("CREATE TABLE u(a)")
                 for sql in ["CREATE TABLE v(a)", "INSERT INTO v VALUES (1)"]: database.execute(sql)
                 self.assertEqual([database.execute(f"SELECT * FROM {name}") for name in "uv"], [[], [(1,)]])
-        self.assertEqual(self.sqlite("PRAGMA integrity_check"), [[("ok",)]])
+        queries = "PRAGMA integrity_check", "SELECT * FROM u", "SELECT * FROM v"
+        self.assertEqual(self.sqlite(*queries), [[("ok",)], [], [(1,)]])
 
     def test_io_errors_name_their_cause(self):
         database = self.file_database(["CREATE TABLE t(a)"])
