@@ -1,0 +1,126 @@
+import os
+import sqlite3
+import tempfile
+import unittest
+from typing import override
+
+from tinysqlpy.lexer import SQLError
+from tinysqlpy.pager import FREE_COUNT, PENDING_BYTE, Pager
+
+
+class PagerTestCase(unittest.TestCase):
+    @override
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = os.path.join(directory.name, "test.db")
+
+    def pager(self, path=None):
+        pager = Pager(path)
+        self.addCleanup(pager.close)
+        pager.open()
+        return pager
+
+    def sqlite(self, *statements):
+        connection = sqlite3.connect(self.path, isolation_level=None)
+        try: return [connection.execute(sql).fetchall() for sql in statements]
+        finally: connection.close()
+
+
+class PageTest(PagerTestCase):
+    def test_commit_persists_pages(self):
+        pager = self.pager(self.path)
+        self.assertEqual([pager.allocate() for _ in range(3)], [1, 2, 3])
+        pager.write(2, b"x" * 4096)
+        pager.commit(); pager.close()
+        reopened = self.pager(self.path)
+        self.assertEqual((reopened.size, reopened.page_size, reopened.read(2)), (3, 4096, b"x" * 4096))
+        self.assertEqual(os.path.getsize(self.path), 3 * 4096)
+
+    def test_rollback(self):
+        for path in (None, self.path):
+            with self.subTest(path=path):
+                pager = self.pager(path)
+                pager.allocate(); pager.allocate(); pager.commit()
+                pager.write(2, b"x" * 4096); pager.allocate()
+                self.assertTrue(pager.rollback())
+                self.assertEqual((pager.size, pager.read(2)), (2, bytes(4096)))
+                self.assertFalse(pager.rollback())
+
+    def test_unchanged_write_is_not_dirty(self):
+        pager = self.pager()
+        pager.allocate(); pager.allocate(); pager.commit()
+        pager.write(2, bytes(4096))
+        self.assertEqual(pager.dirty, {})
+
+    def test_missing_page(self):
+        pager = self.pager()
+        pager.allocate()
+        for number in (0, 2, -1):
+            with self.subTest(number=number), self.assertRaisesRegex(SQLError, "malformed"): pager.read(number)
+
+    def test_lock_page_is_skipped(self):
+        pager = self.pager()
+        pager.allocate()
+        lock = PENDING_BYTE // 4096 + 1
+        pager.size = lock - 1
+        self.assertEqual(pager.allocate(), lock + 1)
+
+
+class FreelistTest(PagerTestCase):
+    def test_freed_pages_are_reused(self):
+        self.sqlite("PRAGMA page_size=512", "CREATE TABLE t(a)")
+        pager = self.pager(self.path)
+        pages = [pager.allocate() for _ in range(400)]
+        for number in pages: pager.free(number)
+        pager.commit(); pager.close()
+        reopened = self.pager(self.path)
+        size = reopened.size
+        self.assertEqual(reopened.header(FREE_COUNT), 400)
+        self.assertEqual(sorted(reopened.allocate() for _ in range(400)), pages)
+        self.assertEqual((reopened.size, reopened.header(FREE_COUNT)), (size, 0))
+        self.assertEqual(reopened.allocate(), size + 1)
+
+    def test_sqlite_freelist(self):
+        self.sqlite(
+            "PRAGMA page_size=512", "CREATE TABLE t(a)", "INSERT INTO t VALUES (zeroblob(200000))", "DROP TABLE t",
+        )
+        count = self.sqlite("PRAGMA freelist_count")[0][0][0]
+        pager = self.pager(self.path)
+        size = pager.size
+        self.assertEqual(len({pager.allocate() for _ in range(count)}), count)
+        self.assertEqual((pager.size, pager.header(FREE_COUNT)), (size, 0))
+
+
+class HeaderTest(PagerTestCase):
+    def test_sqlite_page_sizes(self):
+        for page_size in (512, 1024, 65536):
+            with self.subTest(page_size=page_size):
+                if os.path.exists(self.path): os.remove(self.path)
+                self.sqlite(f"PRAGMA page_size={page_size}", "CREATE TABLE t(a)")
+                pager = self.pager(self.path)
+                self.assertEqual((pager.page_size, pager.size), (page_size, 2))
+                pager.close()
+
+    def test_unsupported_files(self):
+        for pragma, message in [
+            ("journal_mode=WAL", "WAL"), ("auto_vacuum=FULL", "auto-vacuum"), ("encoding='UTF-16le'", "UTF-8"),
+        ]:
+            with self.subTest(pragma=pragma):
+                if os.path.exists(self.path): os.remove(self.path)
+                self.sqlite(f"PRAGMA {pragma}", "CREATE TABLE t(a)")
+                with self.assertRaisesRegex(SQLError, message): self.pager(self.path)
+
+    def test_not_a_database(self):
+        for content in [b"x", b"x" * 4096, b"SQLite format 3\x00" + bytes(84)]:
+            with self.subTest(content=content[:20]):
+                with open(self.path, "wb") as file: file.write(content)
+                with self.assertRaisesRegex(SQLError, "file is not a database"): self.pager(self.path)
+
+    def test_unopenable_path(self):
+        with self.assertRaisesRegex(SQLError, "unable to open database file"):
+            self.pager(os.path.join(self.path, "missing", "test.db"))
+
+
+if __name__ == "__main__":
+    unittest.main()
