@@ -1,10 +1,10 @@
 import random
 from collections.abc import Callable, Container, Iterable
-from graphlib import CycleError, TopologicalSorter
 from typing import Any
 
-from .binder import bind, column_positions, is_constant, is_qualified, require_runnable, require_shallow
+from .binder import bind, require_shallow
 from .btree import BTree
+from .catalog import build_table, require_supported, schema_row, schema_sql
 from .errors import SQLError, malformed
 from .evaluator import (
     apply_affinity,
@@ -16,12 +16,10 @@ from .evaluator import (
     sort_key,
     truth,
 )
-from .lexer import Lexer
 from .nodes import (
     Affinity,
     Collate,
     Column,
-    ColumnDef,
     CreateTable,
     Delete,
     DropTable,
@@ -38,40 +36,12 @@ from .nodes import (
 )
 from .pager import SCHEMA_COOKIE, Pager
 from .parser import parse_stmt
-from .record import decode_record, encode_record
+from .record import encode_record
 from .table import ROWID, ROWID_NAMES, Table
 from .tokens import TokenKind as T
 from .values import MAX_INT, Record, Value
 
 type Rows = list[Record]
-
-MAX_COLUMNS = 2000
-
-
-def check_column(column: ColumnDef) -> None:
-    if key := next((key for key in column.references if len(key.columns) > 1), None):
-        raise SQLError(f"foreign key on {column.name} should reference only one column of table {key.table}")
-    if column.generated is not None:
-        if column.default is not None: raise SQLError("cannot use DEFAULT on a generated column")
-        if column.primary_key: raise SQLError("generated columns cannot be part of the PRIMARY KEY")
-    if column.default is None: return
-    require_shallow(column.default)
-    if not is_constant(column.default): raise SQLError(f"default value of column [{column.name}] is not constant")
-    evaluate(bind(column.default, None))
-
-
-def generation_order(table: Table) -> list[tuple[int, Expr]]:
-    exprs = {
-        position: bind(column.generated, table)
-        for position, column in enumerate(table.columns) if column.generated is not None
-    }
-    graph: dict[int, list[int]] = {}
-    for position, expr in exprs.items():
-        if ROWID in (used := column_positions(expr)): raise SQLError("no such column: rowid")
-        graph[position] = [other for other in used if other in exprs]
-    try: return [(position, exprs[position]) for position in TopologicalSorter(graph).static_order()]
-    except CycleError as error:
-        raise SQLError(f'generated column loop on "{table.columns[error.args[1][0]].name}"') from None
 
 
 def target(table: Table, name: str, action: str, missing: str) -> int:
@@ -106,13 +76,6 @@ def new_rowid(expr: Expr | None, last: int | None, existing: Container[int], add
     if expr is not None and (value := evaluate(expr)) is not None: return require_integer(value)
     if last == MAX_INT: return random_rowid(existing, added)
     return 1 if last is None else last + 1
-
-
-def default_row(table: Table) -> Record:
-    return tuple(
-        apply_affinity(evaluate(bind(column.default or Literal(None), None)), affinity)
-        for column, affinity in zip(table.columns, table.affinities, strict=True)
-    )
 
 
 def build_row(table: Table, rowid: int, old: Record, changes: dict[int, Expr]) -> tuple[int, Record]:
@@ -208,42 +171,6 @@ def limit_rows(rows: list[Record], limit: Expr | None, offset: Expr | None) -> l
     start = 0 if offset is None else max(require_integer(evaluate(offset)), 0)
     if limit is None or (count := require_integer(evaluate(limit))) < 0: return rows[start:]
     return rows[start:start + count]
-
-
-def schema_sql(sql: str, statement: CreateTable) -> str:
-    tokens = Lexer(sql).tokenize()
-    first = tokens[5 if statement.if_not_exists else 2]
-    last = tokens[-3] if tokens[-2].kind is T.SEMICOLON else tokens[-2]
-    return f"CREATE TABLE {sql[first.start:last.end]}"
-
-
-def schema_row(payload: bytes) -> tuple[str, str, str, Value, Value]:
-    match decode_record(payload):
-        case (str(kind), str(name), str(owner), root, sql): return kind, name, owner, root, sql
-        case _: raise malformed()
-
-
-def build_table(statement: CreateTable, tree: BTree) -> Table:
-    if len(statement.columns) > MAX_COLUMNS: raise SQLError(f"too many columns on {statement.name}")
-    seen: set[str] = set()
-    for column in statement.columns:
-        if (name := fold(column.name)) in seen: raise SQLError(f"duplicate column name: {column.name}")
-        seen.add(name); check_column(column)
-    if sum(column.primary_key for column in statement.columns) > 1:
-        raise SQLError(f'table "{statement.name}" has more than one primary key')
-    if all(column.generated is not None for column in statement.columns):
-        raise SQLError("must have at least one non-generated column")
-    table = Table(statement.name, statement.columns, tree)
-    table.defaults = default_row(table)
-    table.generated = generation_order(table)
-    table.checks = [(check.label, bind(check.expr, table)) for column in statement.columns for check in column.checks]
-    return table
-
-
-def require_supported(statement: CreateTable, table: Table) -> None:
-    if any(column.generated is not None and is_qualified(column.generated) for column in statement.columns):
-        raise SQLError('the "." operator prohibited in generated columns')
-    for _, expr in [*table.checks, *table.generated]: require_runnable(expr)
 
 
 class Database:
