@@ -1,4 +1,4 @@
-from .evaluator import find_collation, fold
+from .evaluator import evaluate, find_collation, fold
 from .keywords import Keyword as K
 from .lexer import SQLError
 from .nodes import Affinity, Between, Binary, BoundColumn, Collate, Column, Expr, In, Like, Literal, Param, Unary
@@ -51,6 +51,22 @@ def is_constant(node: Expr) -> bool:
 def column_indexes(node: Expr) -> set[int]:
     if isinstance(node, BoundColumn): return {node.index}
     return {index for part in children(node) for index in column_indexes(part)}
+
+
+def require_runnable(node: Expr) -> None:
+    match node:
+        case Literal(): evaluate(node)
+        case Binary(op): evaluate(Binary(op, Literal(0), Literal(0)))
+        case Like(op, escape=escape):
+            if escape is not None and column_indexes(escape): escape = Literal(" ")
+            evaluate(Like(op, Literal(None), Literal(None), escape))
+        case _: pass
+    for part in children(node): require_runnable(part)
+
+
+def is_qualified(node: Expr) -> bool:
+    if isinstance(node, Column): return len(node.parts) > 1
+    return any(map(is_qualified, children(node)))
 
 
 def bind(node: Expr, table: Table | None, aliases: dict[str, Expr] | None = None) -> Expr:

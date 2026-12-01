@@ -2,7 +2,7 @@ from collections.abc import Callable, Iterable
 from graphlib import CycleError, TopologicalSorter
 from typing import Any
 
-from .binder import bind, column_indexes, is_constant
+from .binder import bind, column_indexes, is_constant, is_qualified, require_runnable
 from .btree import BTree
 from .evaluator import (
     MAX_INT,
@@ -233,6 +233,12 @@ def build_table(statement: CreateTable, tree: BTree) -> Table:
     return table
 
 
+def require_supported(statement: CreateTable, table: Table) -> None:
+    if any(column.generated is not None and is_qualified(column.generated) for column in statement.columns):
+        raise SQLError('the "." operator prohibited in generated columns')
+    for _, expr in [*table.checks, *table.generated]: require_runnable(expr)
+
+
 class Database:
     def __init__(self, path: str | None = None) -> None:
         self.pager, self.stale = Pager(path), True
@@ -310,6 +316,7 @@ class Database:
             if statement.if_not_exists: return
             raise SQLError(f"{kind or 'table'} {statement.name} already exists")
         table = build_table(statement, BTree(self.pager, 0))
+        require_supported(statement, table)
         table.tree = BTree.create(self.pager)
         schema = self.schema()
         rowid = max((rowid for rowid, _ in schema.scan()), default=0) + 1

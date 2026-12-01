@@ -601,6 +601,10 @@ class SqliteFileTest(FileTestCase):
         with self.assertRaisesRegex(SQLError, "table pair already exists"): database.execute("CREATE TABLE pair(a)")
         self.assertEqual(database.execute("SELECT * FROM free"), [(1,)])
 
+    def test_unrunnable_expressions_stay_readable(self):
+        self.sqlite("CREATE TABLE t(a CHECK (a < CURRENT_TIMESTAMP))", "INSERT INTO t VALUES (1)")
+        self.assertEqual(self.file_database().execute("SELECT * FROM t"), [(1,)])
+
     def test_name_conflicts(self):
         setup = ["CREATE TABLE t(a)", "CREATE VIEW v AS SELECT a FROM t", "CREATE INDEX i ON t(a)"]
         self.sqlite(*setup)
@@ -650,6 +654,30 @@ class CreateTableTest(DatabaseTestCase):
 
     def test_too_deep(self):
         self.assert_error("SELECT " + "1+" * 100_000 + "1", "expression tree is too large")
+
+    def test_unrunnable_expressions(self):
+        dot = 'the "." operator prohibited in generated columns'
+        for columns, message in [
+            ("a CHECK (a REGEXP 'x')", "unsupported operator: REGEXP"),
+            ("a CHECK (a NOT MATCH 'x')", "unsupported operator: MATCH"),
+            ("a CHECK (a GLOB 'x' ESCAPE a)", "wrong number of arguments to function glob()"),
+            ("a CHECK (a ->> '$' > 0)", "unsupported operator: ARROW2"),
+            ("a CHECK (a < CURRENT_TIMESTAMP)", "unsupported expression: CURRENT_TIMESTAMP"),
+            ("a CHECK (a LIKE 'x' ESCAPE 'a' || 'b')", "ESCAPE expression must be a single character"),
+            ("a, b AS (a IN (CURRENT_DATE))", "unsupported expression: CURRENT_DATE"),
+            ("a, b AS (u.a)", dot), ("a, b AS (1 + main.u.a)", dot),
+        ]:
+            database = self.database([])
+            with self.subTest(columns=columns):
+                with self.assertRaisesRegex(SQLError, re.escape(message)): database.execute(f"CREATE TABLE u({columns})")
+                self.assertEqual(database.tables, {})
+
+    def test_runnable_expressions(self):
+        database = self.database([
+            "CREATE TABLE u(a CHECK (a LIKE 'x!%' ESCAPE '!'), e CHECK (u.a LIKE a ESCAPE e), n CHECK (a LIKE a ESCAPE NULL), "
+            "g AS (a IS TRUE))", "INSERT INTO u VALUES ('x%', '!', 1)",
+        ])
+        self.assertEqual(database.execute("SELECT * FROM u"), [("x%", "!", 1, 0)])
 
 
 class UpdateTest(DatabaseTestCase):
