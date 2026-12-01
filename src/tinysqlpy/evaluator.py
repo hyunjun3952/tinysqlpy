@@ -191,9 +191,7 @@ def column_collation(node: Expr) -> str | None:
 
 
 def comparison_collation(left: Expr, right: Expr) -> str:
-    return (
-        explicit_collation(left) or explicit_collation(right) or column_collation(left) or column_collation(right) or "binary"
-    )
+    return explicit_collation(left) or explicit_collation(right) or column_collation(left) or column_collation(right) or "binary"
 
 
 def convert(value: Value, affinity: Affinity, collation: str) -> Value:

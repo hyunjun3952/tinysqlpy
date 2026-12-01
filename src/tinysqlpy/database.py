@@ -89,8 +89,7 @@ def add_keys(table: Table, seen: dict[int, set[Value]], values: Record) -> None:
 
 
 class Database:
-    def __init__(self) -> None:
-        self.tables: dict[str, Table] = {}
+    def __init__(self) -> None: self.tables: dict[str, Table] = {}
 
     def execute(self, sql: str) -> Rows | None:
         statement = parse_stmt(sql)

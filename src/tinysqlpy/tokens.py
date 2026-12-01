@@ -53,5 +53,4 @@ class Token:
     end: int
     value: Any = None
 
-    def text(self, src: str) -> str:
-        return src[self.start:self.end]
+    def text(self, src: str) -> str: return src[self.start:self.end]
