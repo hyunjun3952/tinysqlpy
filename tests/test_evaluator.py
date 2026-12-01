@@ -69,6 +69,11 @@ class ComparisonTest(EvaluatorTestCase):
     def test_types_order_numbers_text_blobs(self):
         self.assert_values([("1 = '1'", 0), ("999 < '1'", 1), ("'z' < x'00'", 1), ("'a' = x'61'", 0)])
 
+    def test_text_compares_as_bytes(self):
+        self.assert_values([
+            ("(x'ff' || '') > (x'ee8080' || '')", 1), ("(x'80' || '') < 'é'", 1), ("(x'c280' || '') > (x'bf' || '')", 1),
+        ])
+
     def test_is(self):
         self.assert_values([
             ("NULL IS NULL", 1), ("1 IS NULL", 0), ("1 IS NOT NULL", 1), ("NULL ISNULL", 1), ("1 IS 1.0", 1),
