@@ -85,7 +85,7 @@ def to_int(value: Value) -> int:
 def sort_key(value: Value) -> tuple[int, Value]:
     if value is None: return -1, value
     if isinstance(value, bytes): return 2, value
-    if isinstance(value, str): return 1, value
+    if isinstance(value, str): return 1, encode_text(value)
     return 0, value
 
 
