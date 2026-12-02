@@ -9,11 +9,6 @@ from typing import IO
 
 from .errors import SQLError, malformed
 
-if sys.platform == "win32":
-    import msvcrt
-else:
-    import fcntl
-
 MAGIC = b"SQLite format 3\x00"
 JOURNAL_MAGIC = bytes.fromhex("d9d505f920a163d7")
 PAGE_SIZE = 4096
@@ -121,7 +116,10 @@ def open_file(path: str, create: bool) -> IO[bytes]:
 def lock(file: IO[bytes]) -> None:
     descriptor = file.fileno()
     try:
-        if sys.platform != "win32": fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB); return
+        if sys.platform != "win32":
+            import fcntl
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB); return
+        import msvcrt
         os.lseek(descriptor, LOCK_BYTE, os.SEEK_SET)
         try: msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
         finally: os.lseek(descriptor, 0, os.SEEK_SET)
