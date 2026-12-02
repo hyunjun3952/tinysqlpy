@@ -31,9 +31,13 @@
 - [x] `JOIN`
 - [x] `CREATE INDEX` (`UNIQUE`, `PRIMARY KEY`의 자동 인덱스 포함)
 
+## 5. 표현식 확장 (완료)
+
+- [x] 스칼라 함수: `abs`, `length`, `lower`, `upper`, `typeof`, `substr`, `trim`, `replace`, `instr`, `round`, `coalesce`, `ifnull`, `nullif`, `iif`, `min`/`max`
+- [x] `CAST`, `CASE`
+
 ## 필요해지면
 
 - 파일 잠금
-- 함수 호출, `CAST`, `CASE`
 - 테이블 제약(`PRIMARY KEY (a, b)` 등)
 - 트리거, 뷰, CTE, 윈도우 함수, 서브쿼리, `ALTER`, `PRAGMA`, `ATTACH`, upsert, WAL

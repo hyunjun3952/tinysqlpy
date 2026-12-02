@@ -14,7 +14,7 @@ class Affinity(Enum):
     REAL = auto()
     BLOB = auto()
 
-type Expr = Literal | Param | Column | BoundColumn | Unary | Binary | Collate | Between | In | Like | Row | Call
+type Expr = Literal | Param | Column | BoundColumn | Unary | Binary | Collate | Between | In | Like | Row | Call | Cast | Case
 
 def explicit_name(node: Expr) -> str | None:
     if isinstance(node, Collate): return node.collation
@@ -91,6 +91,17 @@ class Call:  # function call such as count(*) or sum(a)
     name: str
     args: tuple[Expr, ...] = ()
     star: bool = False
+
+@dataclass
+class Cast:  # cast(x as type)
+    operand: Expr
+    type_name: str
+
+@dataclass
+class Case:  # case [base] when a then b ... else c end
+    base: Expr | None
+    whens: tuple[tuple[Expr, Expr], ...]
+    other: Expr | None = None
 
 @dataclass
 class ForeignKey:  # references clause

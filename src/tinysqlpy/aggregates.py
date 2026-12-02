@@ -1,7 +1,7 @@
 import math
 
 from .errors import SQLError
-from .evaluator import apply_affinity, collate, comparison_collation, evaluate, fold, sort_key, to_number
+from .evaluator import FUNCTIONS, apply_affinity, collate, comparison_collation, evaluate, fold, sort_key, to_number
 from .nodes import Affinity, Call, Expr, Literal
 from .values import MAX_INT, MIN_INT, Record, Value
 
@@ -11,8 +11,17 @@ AGGREGATES = {"count", "sum", "total", "avg", "min", "max"}
 def misuse(call: Call) -> SQLError: return SQLError(f"misuse of aggregate function {call.name}()")
 
 
+def is_aggregate(call: Call) -> bool:
+    if (key := fold(call.name)) not in AGGREGATES: return False
+    return not (key in ("min", "max") and len(call.args) > 1)
+
+
 def check_call(call: Call) -> Call:
-    if (key := fold(call.name)) not in AGGREGATES: raise SQLError(f"no such function: {call.name}")
+    if (key := fold(call.name)) not in AGGREGATES and key not in FUNCTIONS: raise SQLError(f"no such function: {call.name}")
+    if not is_aggregate(call):
+        low, high, _ = FUNCTIONS[key]
+        if low <= len(call.args) <= high: return call
+        raise SQLError(f"wrong number of arguments to function {call.name}()")
     if key == "count" and len(call.args) <= 1: return call
     if len(call.args) == 1: return call
     raise SQLError(f"wrong number of arguments to function {call.name}()")

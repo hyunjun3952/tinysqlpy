@@ -8,7 +8,22 @@ from typing import Any
 
 from .errors import SQLError
 from .keywords import Keyword as K
-from .nodes import Affinity, Between, Binary, BoundColumn, Collate, Expr, In, Like, Literal, Unary, explicit_name
+from .nodes import (
+    Affinity,
+    Between,
+    Binary,
+    BoundColumn,
+    Call,
+    Case,
+    Cast,
+    Collate,
+    Expr,
+    In,
+    Like,
+    Literal,
+    Unary,
+    explicit_name,
+)
 from .patterns import glob_pattern, like_pattern
 from .text import decode_text, encode_text
 from .tokens import TokenKind as T
@@ -265,8 +280,138 @@ def pattern_match(node: Like, row: Record) -> int | None:
     return int(regex.fullmatch(as_text(value)) is not None)
 
 
+def cast(value: Value, type_name: str) -> Value:
+    if value is None: return None
+    match column_affinity(type_name):
+        case Affinity.BLOB: return value if isinstance(value, bytes) else encode_text(as_text(value))
+        case Affinity.TEXT: return as_text(value)
+        case Affinity.INTEGER: return to_int(value)
+        case Affinity.REAL: return float(to_number(value))
+        case _: pass
+    if isinstance(value, int | float): return value
+    number = to_number(value)
+    return int(number) if isinstance(number, float) and MIN_INT < number < MAX_INT and number.is_integer() else number
+
+
+def case(node: Case, row: Record) -> Value:
+    base = None if node.base is None else walk(node.base, row)
+    for when, then in node.whens:
+        condition = walk(when, row)
+        if node.base is None: matched = truth(condition) is True
+        else: matched = compare(T.EQ, base, condition, comparison_rules(node.base, when)) == 1
+        if matched: return walk(then, row)
+    return None if node.other is None else walk(node.other, row)
+
+
+def upper(text: str) -> str: return text.encode(errors="surrogatepass").upper().decode(errors="surrogatepass")
+
+
+def func_abs(value: Value) -> Value:
+    if value is None: return None
+    if not isinstance(value, int): return abs(float(to_number(value)))
+    if value == MIN_INT: raise SQLError("integer overflow")
+    return abs(value)
+
+
+def func_length(value: Value) -> Value:
+    if value is None or isinstance(value, bytes): return None if value is None else len(value)
+    return len(as_text(value).split("\0")[0])
+
+
+def func_substr(value: Value, start: Value, *rest: Value) -> Value:
+    if value is None or start is None or (rest and rest[0] is None): return None
+    data = value if isinstance(value, bytes) else as_text(value)
+    first, size = to_int(start), to_int(rest[0]) if rest else 1 << 62
+    backward = size < 0
+    size = abs(size)
+    if first < 0:
+        first += len(data)
+        if first < 0: size, first = max(0, size + first), 0
+    elif first > 0: first -= 1
+    elif size > 0: size -= 1
+    if backward:
+        first -= size
+        if first < 0: size, first = size + first, 0
+    return data[first:first + size]
+
+
+def trimmer(strip: Callable[[str, str], str]) -> Callable[..., Value]:
+    def run(value: Value, chars: Value = " ") -> Value:
+        if value is None or chars is None: return None
+        return strip(as_text(value), as_text(chars))
+    return run
+
+
+def func_replace(value: Value, old: Value, new: Value) -> Value:
+    if value is None or old is None or new is None: return None
+    return as_text(value) if not (target := as_text(old)) else as_text(value).replace(target, as_text(new))
+
+
+def func_instr(value: Value, part: Value) -> Value:
+    if value is None or part is None: return None
+    if isinstance(value, bytes) and isinstance(part, bytes): return value.find(part) + 1
+    return as_text(value).find(as_text(part)) + 1
+
+
+def func_round(value: Value, digits: Value = 0) -> Value:
+    if value is None or digits is None: return None
+    number = float(to_number(value))
+    if (places := max(0, min(30, to_int(digits)))) and math.isfinite(number): return float(f"{number:.{places}f}")
+    if places or not abs(number) < 1 << 52: return number
+    return float(int(number + (0.5 if number >= 0 else -0.5)))
+
+
+def extreme(pick: Callable[..., Value]) -> Callable[..., Value]:
+    def run(*values: Value) -> Value: return None if None in values else pick(values, key=sort_key)
+    return run
+
+
+def func_typeof(value: Value) -> Value: return TYPE_NAMES[type(value)]
+
+
+def func_lower(value: Value) -> Value: return None if value is None else fold(as_text(value))
+
+
+def func_upper(value: Value) -> Value: return None if value is None else upper(as_text(value))
+
+
+def func_coalesce(*values: Value) -> Value: return next((value for value in values if value is not None), None)
+
+
+def func_ifnull(value: Value, other: Value) -> Value: return other if value is None else value
+
+
+def func_nullif(left: Value, right: Value) -> Value:
+    if left is None or right is None: return left
+    return None if same(left, right) else left
+
+
+def func_iif(condition: Value, yes: Value, no: Value) -> Value: return yes if truth(condition) else no
+
+
+TYPE_NAMES = {type(None): "null", int: "integer", float: "real", str: "text", bytes: "blob"}
+UNBOUNDED = 127
+FUNCTIONS: dict[str, tuple[int, int, Callable[..., Value]]] = {
+    "abs": (1, 1, func_abs), "length": (1, 1, func_length), "typeof": (1, 1, func_typeof),
+    "lower": (1, 1, func_lower), "upper": (1, 1, func_upper),
+    "substr": (2, 3, func_substr), "substring": (2, 3, func_substr),
+    "trim": (1, 2, trimmer(str.strip)), "ltrim": (1, 2, trimmer(str.lstrip)), "rtrim": (1, 2, trimmer(str.rstrip)),
+    "replace": (3, 3, func_replace), "instr": (2, 2, func_instr), "round": (1, 2, func_round),
+    "coalesce": (2, UNBOUNDED, func_coalesce), "ifnull": (2, 2, func_ifnull), "nullif": (2, 2, func_nullif),
+    "iif": (3, 3, func_iif), "min": (2, UNBOUNDED, extreme(min)), "max": (2, UNBOUNDED, extreme(max)),
+}
+
+
+def call(node: Call, row: Record) -> Value:
+    if (entry := FUNCTIONS.get(fold(node.name))) is None: raise SQLError(f"no such function: {node.name}")
+    return entry[2](*[walk(arg, row) for arg in node.args])
+
+
 def walk(node: Expr, row: Record) -> Value:
     match node:
+        case Call(): return call(node, row)
+        case Cast(operand, type_name): return cast(walk(operand, row), type_name)
+        case Case(): return case(node, row)
         case BoundColumn(index): return row[index]
         case Literal(value) if not isinstance(value, K): return value
         case Literal(K() as keyword): raise SQLError(f"unsupported expression: {keyword.name}")

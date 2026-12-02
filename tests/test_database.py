@@ -192,6 +192,88 @@ class AggregateTest(DatabaseTestCase):
         self.assertEqual(database.execute("SELECT total(a) FROM u"), [(9.223372036854776e18,)])
 
 
+class FunctionTest(DatabaseTestCase):
+    setup = [
+        "CREATE TABLE t(a, b TEXT, c REAL)",
+        "INSERT INTO t VALUES (1, 'Hello', 2.5), (-7, '  pad  ', -0.5), (NULL, 'ÄbC', NULL), ('12', 'xyzxyz', 3),"
+        "(x'4142', '', 1e30)",
+    ]
+
+    def test_scalar_functions(self):
+        for sql in [
+            "SELECT abs(a), abs(c), abs('-3'), abs('x'), abs(NULL) FROM t",
+            "SELECT length(a), length(b), length(c), length(x'0041') FROM t",
+            "SELECT lower(b), upper(b), lower(a), upper(NULL) FROM t",
+            "SELECT typeof(a), typeof(b), typeof(c), typeof(NULL) FROM t",
+            "SELECT substr(b, 2), substr(b, 2, 3), substr(b, -3), substr(b, -3, 2), substr(b, 0), substr(b, 0, 2) FROM t",
+            "SELECT substr(b, 2, -1), substr(b, -1, -2), substr(b, 100), substr(b, -100, 101), substr(a, 1, 1),"
+            "substring(b, 3) FROM t",
+            "SELECT substr(x'414243', 2), substr(b, NULL), substr(b, 1, NULL), substr(12345, 2, 3) FROM t",
+            "SELECT trim(b), ltrim(b), rtrim(b), trim(b, 'xy'), trim(b, ''), ltrim(b, 'H'), rtrim(b, 'lo'), trim(b, NULL) FROM t",
+            "SELECT replace(b, 'l', 'L'), replace(b, '', 'q'), replace(b, 'xyz', ''), replace(a, 1, 2) FROM t",
+            "SELECT instr(b, 'l'), instr(b, ''), instr(b, 'zz'), instr(x'414243', x'42'), instr(a, 2), instr(NULL, 'a') FROM t",
+            "SELECT round(c), round(c, 1), round(c, 3), round(a), round(b), round(2.5), round(-2.5), round(0.5),"
+            "round(-0.4) FROM t",
+            "SELECT round(2.675, 2), round(1.005, 2), round(123.456, -1), round(1e15 + 0.5), round(5, 40), round(NULL, 1) FROM t",
+            "SELECT coalesce(a, b, c), coalesce(NULL, NULL, 3), ifnull(a, 'n'), nullif(a, 1), nullif(1, 1.0),"
+            "nullif(1, '1') FROM t",
+            "SELECT iif(a > 0, 'pos', 'other'), iif(NULL, 1, 2), iif(a, b, c) FROM t",
+            "SELECT min(a, 3), max(a, 3), min(b, c), max(1, 'a', x'00'), min(1, NULL), max(2, 2.0) FROM t",
+            "SELECT ABS(a), Upper(b), COALESCE(a, 0) FROM t", "SELECT a FROM t WHERE length(b) > 3",
+            "SELECT a FROM t ORDER BY abs(a), b",
+            "SELECT 1 FROM t WHERE upper(b) = 'HELLO'", "SELECT length('a' || 'b'), abs(abs(-1)), lower(upper('x'))",
+        ]:
+            self.assert_like_sqlite(sql)
+
+    def test_functions_inside_aggregates(self):
+        for sql in [
+            "SELECT sum(abs(a)), max(length(b)), count(upper(b)) FROM t", "SELECT round(avg(c), 1), abs(sum(a)) FROM t",
+            "SELECT length(b), count(*) FROM t GROUP BY length(b)", "SELECT coalesce(max(a), 0) FROM t WHERE a > 100",
+            "SELECT upper(b), sum(a) FROM t GROUP BY upper(b) ORDER BY abs(sum(a))", "SELECT max(a, 2), min(a) FROM t GROUP BY a",
+        ]:
+            self.assert_like_sqlite(sql)
+
+    def test_cast(self):
+        for target in ["INTEGER", "INT", "REAL", "TEXT", "BLOB", "NUMERIC", "VARCHAR(10)", "DOUBLE", "'int'"]:
+            for sql in [f"SELECT cast(a AS {target}), cast(b AS {target}), cast(c AS {target}), cast(NULL AS {target}) FROM t"]:
+                self.assert_like_sqlite(sql)
+        for sql in [
+            "SELECT cast('1e3' AS INTEGER), cast('1.9' AS INTEGER), cast(' 12abc' AS INTEGER), cast(-1.9 AS INTEGER)",
+            "SELECT cast('9223372036854775808' AS INTEGER), cast(1e30 AS INTEGER), cast('0x10' AS INTEGER),"
+            "cast('1.0' AS NUMERIC)",
+            "SELECT cast('abc' AS REAL), cast(x'31' AS INTEGER), cast(5 AS TEXT), cast(1.0 AS TEXT),"
+            "cast(1e100 AS TEXT), cast('a' AS BLOB)",
+            "SELECT cast(cast(a AS TEXT) AS INTEGER) + 1 FROM t", "SELECT a FROM t WHERE cast(b AS INTEGER) = 0",
+        ]:
+            self.assert_like_sqlite(sql)
+
+    def test_case(self):
+        for sql in [
+            "SELECT CASE WHEN a > 0 THEN 'pos' WHEN a < 0 THEN 'neg' ELSE 'zero' END FROM t",
+            "SELECT CASE WHEN a > 0 THEN 'pos' END FROM t",
+            "SELECT CASE a WHEN 1 THEN 'one' WHEN -7 THEN 'm' ELSE 'other' END FROM t",
+            "SELECT CASE a WHEN NULL THEN 'null' ELSE 'else' END FROM t", "SELECT CASE b WHEN 'hello' THEN 1 ELSE 0 END FROM t",
+            "SELECT CASE 1 WHEN 1.0 THEN 'x' END", "SELECT CASE '1' WHEN 1 THEN 'x' ELSE 'y' END",
+            "SELECT CASE WHEN NULL THEN 1 ELSE 2 END",
+            "SELECT CASE WHEN 'a' THEN 1 ELSE 2 END", "SELECT CASE WHEN 1 THEN 1 / 0 ELSE 5 END",
+            "SELECT sum(CASE WHEN a > 0 THEN 1 ELSE 0 END), count(CASE WHEN a < 0 THEN 1 END) FROM t",
+            "SELECT CASE WHEN count(*) > 3 THEN 'many' ELSE 'few' END FROM t",
+            "SELECT a FROM t ORDER BY CASE WHEN a IS NULL THEN 0 ELSE 1 END, a",
+            "SELECT CASE WHEN 1 THEN CASE WHEN 0 THEN 'a' ELSE 'b' END END",
+            "SELECT a FROM t WHERE CASE WHEN a > 0 THEN 1 ELSE 0 END",
+        ]:
+            self.assert_like_sqlite(sql)
+
+    def test_errors(self):
+        for sql in [
+            "SELECT abs() FROM t", "SELECT abs(a, b) FROM t", "SELECT abs(*) FROM t", "SELECT coalesce(a) FROM t",
+            "SELECT substr(a) FROM t", "SELECT round(a, 1, 2) FROM t", "SELECT min() FROM t", "SELECT nope(a, b) FROM t",
+            "SELECT abs(-9223372036854775807 - 1)", "SELECT cast(a) FROM t", "SELECT cast(a AS INT",
+            "SELECT CASE END", "SELECT CASE WHEN 1 END", "SELECT CASE WHEN 1 THEN 2", "SELECT CASE a WHEN THEN 2 END FROM t",
+            "SELECT cast(x AS INT) FROM t", "SELECT CASE WHEN x THEN 1 END FROM t",
+        ]:
+            self.assert_like_sqlite(sql)
+
 class JoinTest(DatabaseTestCase):
     setup = [
         "CREATE TABLE t(a, b)", "INSERT INTO t VALUES (1, 'x'), (2, 'y'), (2, 'z'), (NULL, 'n'), (4, 'w')",

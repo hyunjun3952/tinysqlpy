@@ -10,6 +10,8 @@ from .nodes import (
     Between,
     Binary,
     Call,
+    Case,
+    Cast,
     Check,
     Collate,
     Column,
@@ -148,7 +150,9 @@ class Parser:
         match token.value:
             case K.NULL: self.advance(); return Literal(None)
             case K.CURRENT_DATE | K.CURRENT_TIME | K.CURRENT_TIMESTAMP: self.advance(); return Literal(token.value)
-            case K.CAST | K.RAISE: self.advance(); raise self.error()
+            case K.CAST: self.advance(); return self.cast()
+            case K.CASE: self.advance(); return self.case()
+            case K.RAISE: self.advance(); raise self.error()
         node = self.column()
         if len(node.parts) == 1 and self.peek().kind is T.LPAREN: return self.call(node.parts[0])
         return node
@@ -159,6 +163,22 @@ class Parser:
         if self.accept(T.RPAREN): return Call(name)
         args = self.comma_list(self.expr); self.expect(T.RPAREN)
         return Call(name, args)
+
+    def cast(self) -> Cast:
+        self.expect(T.LPAREN); operand = self.expr(); self.expect(K.AS)
+        if (type_name := self.type_name()) is None: raise self.error()
+        self.expect(T.RPAREN)
+        return Cast(operand, type_name)
+
+    def case(self) -> Case:
+        base = None if self.key(self.peek()) is K.WHEN else self.expr()
+        whens: list[tuple[Expr, Expr]] = []
+        while self.accept(K.WHEN):
+            condition = self.expr(); self.expect(K.THEN); whens.append((condition, self.expr()))
+        if not whens: raise self.error()
+        other = self.expr() if self.accept(K.ELSE) else None
+        self.expect(K.END)
+        return Case(base, tuple(whens), other)
 
     def group(self) -> Expr:
         items = [self.expr()]

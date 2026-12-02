@@ -24,7 +24,7 @@ The pre-commit hook runs `ruff check` and `pyrefly check`, not the tests.
 
 ## Scope
 
-A small SQLite-compatible database in Python 3.12+ with no runtime dependencies, built step by step. It is not a SQLite replacement: follow SQLite where it is logical, and do not copy quirks such as which of several errors is reported first. Done: `CREATE`/`DROP TABLE`, `INSERT`, `UPDATE`, `DELETE`, `SELECT` (`WHERE`, `GROUP BY`, `ORDER BY`, `LIMIT`, joins, aggregates), `CREATE`/`DROP INDEX`, transactions, SQLite file format with rollback journal. Triggers, views, CTEs, window functions, subqueries, `ALTER`, `PRAGMA`, `ATTACH`, upsert, WAL and `WITHOUT ROWID` wait until asked for.
+A small SQLite-compatible database in Python 3.12+ with no runtime dependencies, built step by step. It is not a SQLite replacement: follow SQLite where it is logical, and do not copy quirks such as which of several errors is reported first. Done: `CREATE`/`DROP TABLE`, `INSERT`, `UPDATE`, `DELETE`, `SELECT` (`WHERE`, `GROUP BY`, `ORDER BY`, `LIMIT`, joins, aggregates, scalar functions, `CAST`, `CASE`), `CREATE`/`DROP INDEX`, transactions, SQLite file format with rollback journal. Triggers, views, CTEs, window functions, subqueries, `ALTER`, `PRAGMA`, `ATTACH`, upsert, WAL and `WITHOUT ROWID` wait until asked for.
 
 ## Architecture
 
@@ -32,7 +32,7 @@ A small SQLite-compatible database in Python 3.12+ with no runtime dependencies,
 - `parser.py` builds the AST of `nodes.py` (`parse_expr`, `parse_stmt`) by precedence climbing over `LEVELS`, so a new binary operator also needs a `LEVELS` entry. Negated predicates become `Unary(K.NOT, ...)`. Unsupported syntax is listed by the errors it raises.
 - Lexing and parsing errors are `SQLError` (`errors.py`) with SQLite's wording, and tests match on the message.
 - `binder.py` resolves names to `BoundColumn` before any row is read (index 0 is the rowid), and `Scope` gives each joined table its offset. `lift()` replaces aggregate `Call`s with columns.
-- `evaluator.py` compiles expressions to closures once per statement (`compile_expr`), so a new binary operator also needs an `OPERATIONS` entry. Affinity and collation follow SQLite.
+- `evaluator.py` compiles expressions to closures once per statement (`compile_expr`), so a new binary operator also needs an `OPERATIONS` entry and a new scalar function a `FUNCTIONS` entry (name, argument range, implementation). Affinity and collation follow SQLite.
 - `database.py` runs one statement per `execute`: joins are nested loops, `INSERT` and `UPDATE` apply all rows or none, aggregates are in `aggregates.py`.
 - `planner.py` turns `col = value` and one range per index column into index lookups (also `rowid`/`INTEGER PRIMARY KEY` lookups, and the inner side of a join) when the comparison's affinity (or none) and collation match the index. There are no statistics, so a wide range is slower than a scan.
 - `table.py`, `catalog.py` and `index.py` keep rows and indexes in B-trees. `btree.py`, `pager.py` and `record.py` implement the SQLite file format, page cache and freelist. The schema lives in `sqlite_schema` as the original SQL.

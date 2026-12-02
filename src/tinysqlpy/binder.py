@@ -1,10 +1,26 @@
 from dataclasses import dataclass, replace
 
-from .aggregates import check_call, misuse
+from .aggregates import check_call, is_aggregate, misuse
 from .errors import SQLError
 from .evaluator import evaluate, find_collation, fold
 from .keywords import Keyword as K
-from .nodes import Affinity, Between, Binary, BoundColumn, Call, Collate, Column, Expr, In, Like, Literal, Param, Unary
+from .nodes import (
+    Affinity,
+    Between,
+    Binary,
+    BoundColumn,
+    Call,
+    Case,
+    Cast,
+    Collate,
+    Column,
+    Expr,
+    In,
+    Like,
+    Literal,
+    Param,
+    Unary,
+)
 from .table import ROWID, ROWID_NAMES, Table
 from .tokens import QuoteKind
 
@@ -83,12 +99,16 @@ def children(node: Expr) -> tuple[Expr, ...]:
         case In(operand, items): return (operand, *items)
         case Like(_, operand, pattern, escape): return (operand, pattern) if escape is None else (operand, pattern, escape)
         case Call(_, args): return args
+        case Cast(operand): return (operand,)
+        case Case(base, whens, other):
+            parts = [part for pair in whens for part in pair]
+            return (*filter(None, (base,)), *parts, *filter(None, (other,)))
         case Literal() | Param() | Column() | BoundColumn(): return ()
         case _: raise unsupported(node)
 
 
 def find_call(node: Expr) -> Call | None:
-    if isinstance(node, Call): return node
+    if isinstance(node, Call) and is_aggregate(node): return node
     return next(filter(None, map(find_call, children(node))), None)
 
 
@@ -140,11 +160,16 @@ def bind(node: Expr, scope: Scope | Table | None, aliases: dict[str, Expr] | Non
 
 def lift(node: Expr, calls: list[Call], width: int) -> Expr:
     def child(part: Expr) -> Expr: return lift(part, calls, width)
+    def optional(part: Expr | None) -> Expr | None: return None if part is None else child(part)
     match node:
-        case Call():
+        case Call() if is_aggregate(node):
             if inner := next(filter(None, map(find_call, node.args)), None): raise misuse(inner)
             if node not in calls: calls.append(node)
             return BoundColumn(width + calls.index(node), Affinity.BLOB)
+        case Call(name, args, star): return Call(name, tuple(map(child, args)), star)
+        case Cast(operand, type_name): return Cast(child(operand), type_name)
+        case Case(base, whens, other):
+            return Case(optional(base), tuple((child(when), child(then)) for when, then in whens), optional(other))
         case Literal() | BoundColumn(): return node
         case Unary(op, operand): return Unary(op, child(operand))
         case Binary(op, left, right): return Binary(op, child(left), child(right))
@@ -158,6 +183,7 @@ def lift(node: Expr, calls: list[Call], width: int) -> Expr:
 
 def bind_tree(node: Expr, scope: Scope | None, aliases: dict[str, Expr]) -> Expr:
     def child(part: Expr) -> Expr: return bind_tree(part, scope, aliases)
+    def optional(part: Expr | None) -> Expr | None: return None if part is None else child(part)
     match node:
         case Literal(): return node
         case Column(): return resolve(node, scope, aliases)
@@ -167,6 +193,9 @@ def bind_tree(node: Expr, scope: Scope | None, aliases: dict[str, Expr]) -> Expr
         case Binary(op, left, right): return Binary(op, child(left), child(right))
         case Collate(operand, name): return Collate(child(operand), find_collation(name))
         case Call(name, args, star): return check_call(Call(name, tuple(map(child, args)), star))
+        case Cast(operand, type_name): return Cast(child(operand), type_name)
+        case Case(base, whens, other):
+            return Case(optional(base), tuple((child(when), child(then)) for when, then in whens), optional(other))
         case Between(operand, low, high): return Between(child(operand), child(low), child(high))
         case In(operand, items): return In(child(operand), tuple(map(child, items)))
         case Like(op, operand, pattern, escape):

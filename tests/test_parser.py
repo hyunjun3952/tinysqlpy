@@ -7,6 +7,8 @@ from tinysqlpy.nodes import (
     Begin,
     Binary,
     Call,
+    Case,
+    Cast,
     Check,
     Collate,
     Column,
@@ -216,6 +218,27 @@ class ForeignKeyTest(ParserTestCase):
 class RowTest(unittest.TestCase):
     def test_row_value(self):
         self.assertEqual(parse_expr("(1, 2)"), Row((Literal(1), Literal(2))))
+
+
+class CastCaseTest(ParserTestCase):
+    def test_nodes(self):
+        one, two = Literal(1), Literal(2)
+        for sql, expected in [
+            ("CAST(1 AS INTEGER)", Cast(one, "INTEGER")), ("cast(1 AS varchar(10))", Cast(one, "varchar(10)")),
+            ("CAST(1 AS UNSIGNED BIG INT)", Cast(one, "UNSIGNED BIG INT")), ("abs(1, 2)", Call("abs", (one, two))),
+            ("CASE WHEN 1 THEN 2 END", Case(None, ((one, two),))),
+            ("CASE 1 WHEN 1 THEN 2 ELSE 1 END", Case(one, ((one, two),), one)),
+            ("CASE WHEN 1 THEN 1 WHEN 2 THEN 2 END", Case(None, ((one, one), (two, two)))),
+        ]:
+            with self.subTest(sql=sql):
+                self.assertEqual(parse_expr(sql), expected)
+
+    def test_errors(self):
+        for sql, near in [
+            ("SELECT CAST(1 INTEGER)", "INTEGER"), ("SELECT CAST(1 AS)", ")"), ("SELECT CAST 1", "1"),
+            ("SELECT CASE 1 ELSE 2 END", "ELSE")]:
+            self.assert_error(sql, f'near "{near}": syntax error')
+        for sql in ["SELECT CAST(1 AS INT", "SELECT CASE WHEN 1 THEN 2"]: self.assert_error(sql, "incomplete input")
 
 
 class InsertTest(ParserTestCase):
