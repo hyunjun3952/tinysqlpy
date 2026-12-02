@@ -212,6 +212,7 @@ def aggregate_rows(groups: list[list[Record]], calls: list[Call], width: int) ->
 def sort_rows(rows: list[Record], term: OrderTerm, expr: Expr) -> None:
     collation = comparison_collation(expr, Literal(None))
     nulls_high = term.nulls_first is not None and term.nulls_first == term.descending
+
     def key(row: Record) -> tuple[bool, Any]:
         value = evaluate(expr, row)
         return (value is None) == nulls_high, sort_key(collate(value, collation))
@@ -241,6 +242,7 @@ class Database:
     def execute(self, sql: str) -> Rows | None:
         if self.closed: raise SQLError("cannot operate on a closed database")
         statement = parse_stmt(sql)
+
         def action() -> Rows | None:
             if not isinstance(statement, Commit | Rollback): self.refresh()
             return self.run(statement, sql)

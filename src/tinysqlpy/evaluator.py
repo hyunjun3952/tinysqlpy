@@ -41,6 +41,7 @@ def collate(value: Value, collation: str) -> Value: return COLLATIONS[collation]
 
 def clamp(number: int | float) -> int | float: return max(MIN_INT, min(MAX_INT, number))
 
+
 def wrap(number: int) -> int: return (number - MIN_INT) % (1 << 64) + MIN_INT
 
 

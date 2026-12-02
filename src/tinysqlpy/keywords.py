@@ -161,6 +161,7 @@ RESERVED_KEYWORDS = frozenset(Keyword[name] for name in """
 """.split())
 JOIN_KEYWORDS = frozenset(Keyword[name] for name in "NATURAL RIGHT LEFT FULL INNER OUTER CROSS".split())
 
+
 def lookup(text: str) -> Keyword | None:
     if len(text) > MAX_KEYWORD_LENGTH or not text.isascii(): return None
     return Keyword.__members__.get(text.upper())
