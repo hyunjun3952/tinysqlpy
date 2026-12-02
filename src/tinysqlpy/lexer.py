@@ -90,7 +90,6 @@ class Lexer:
             raise self.unrecognized(start)
         if raw.lower().startswith("0x"): return self.hex_number(raw)
         if any(c in raw for c in ".eE"): return float(raw)
-        # i64 range check
         if len(digits := raw.lstrip("0") or "0") > 19 or int(digits) > (1 << 63) - 1: return float(raw)
         return int(digits)
 
