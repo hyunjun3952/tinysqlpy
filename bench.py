@@ -66,16 +66,20 @@ def suite(path: str | None, rows: int) -> dict[str, float]:
     times["insert in transaction"] = timed(lambda: run(db, ["BEGIN", *inserts]))
     times["commit all"] = timed(lambda: db.execute("COMMIT"))
     require_count(db, rows)
-    db.execute("CREATE TABLE u(id INTEGER PRIMARY KEY, score INTEGER)")
-    db.execute(f"INSERT INTO u VALUES {', '.join(f'({number}, {number - 1})' for number in range(1, 101))}")
+    db.execute("CREATE TABLE u(id INTEGER PRIMARY KEY, score INTEGER, name TEXT)")
+    people = (f"({number}, {number - 1}, {name(key)!r})" for number, key in enumerate(keys, 1))
+    db.execute(f"INSERT INTO u VALUES {', '.join(people)}")
+    name_join = "SELECT t.id, u.id FROM u JOIN t ON t.name = u.name"
     by_name = [f"SELECT * FROM t WHERE name = '{name(key)}'" for key in keys]
     join = "SELECT t.id, u.id FROM u JOIN t ON t.score = u.score"
     narrow = sum(number % 100 >= 98 for number in range(1, rows + 1))
     wide = sum(number % 100 >= 2 for number in range(1, rows + 1))
     times[f"select by name x{LOOKUPS}"] = timed(lambda: [query(db, sql, 1) for sql in by_name])
     times["join on score"] = timed(lambda: query(db, join, rows))
+    times["join on name"] = timed(lambda: query(db, name_join, LOOKUPS))
     times["create index"] = timed(lambda: db.execute("CREATE INDEX t_name ON t(name)"))
     times[f"select by name idx x{LOOKUPS}"] = timed(lambda: [query(db, sql, 1) for sql in by_name])
+    times["join on name idx"] = timed(lambda: query(db, name_join, LOOKUPS))
     db.execute("CREATE INDEX t_score ON t(score)")
     times["join on score idx"] = timed(lambda: query(db, join, rows))
     times["range narrow idx"] = timed(lambda: query(db, "SELECT * FROM t WHERE score >= 98", narrow))
