@@ -107,13 +107,15 @@ def remainder(left: Value, right: Value) -> int | float | None:
     return result
 
 
+def integer_arithmetic(op: T, a: int, b: int) -> int:
+    if op is T.SLASH: return abs(a) // abs(b) * (-1 if (a < 0) != (b < 0) else 1)
+    return ARITHMETIC[op](a, b)
+
+
 def arithmetic(op: T, left: Value, right: Value) -> int | float | None:
     a, b = to_number(left), to_number(right)
     if op is T.SLASH and b == 0: return None
-    if isinstance(a, int) and isinstance(b, int):
-        if op is T.SLASH: result = abs(a) // abs(b) * (-1 if (a < 0) != (b < 0) else 1)
-        else: result = ARITHMETIC[op](a, b)
-        if MIN_INT <= result <= MAX_INT: return result
+    if isinstance(a, int) and isinstance(b, int) and MIN_INT <= (result := integer_arithmetic(op, a, b)) <= MAX_INT: return result
     return None if math.isnan(result := ARITHMETIC[op](float(a), float(b))) else result
 
 

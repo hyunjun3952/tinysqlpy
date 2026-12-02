@@ -281,8 +281,8 @@ class Pager:
 
     def undo_statement(self) -> bool:
         for number, page in self.undo.items():
-            if page is None: self.dirty.pop(number, None)
-            else: self.dirty[number] = page
+            if page is None: self.dirty.pop(number, None); continue
+            self.dirty[number] = page
         self.size = self.mark
         return bool(self.undo)
 

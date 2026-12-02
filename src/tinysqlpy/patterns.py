@@ -17,9 +17,9 @@ def like_pattern(pattern: str, escape: str | None) -> re.Pattern[str]:
     for char in chars:
         if char == escape:
             if (literal := next(chars, None)) is None: return NEVER
-            segments[-1] += re.escape(literal)
-        elif char == "%": segments.append("")
-        else: segments[-1] += "." if char == "_" else re.escape(char)
+            segments[-1] += re.escape(literal); continue
+        if char == "%": segments.append(""); continue
+        segments[-1] += "." if char == "_" else re.escape(char)
     return join(segments, re.IGNORECASE | re.ASCII)
 
 
@@ -28,8 +28,8 @@ def char_class(body: str) -> str:
     body = body.removeprefix("^")
     items = [re.escape("]")] if body.startswith("]") else []
     for low, high, single in CLASS_ITEM.findall(body.removeprefix("]")):
-        if single: items.append(re.escape(single))
-        else: items.append(re.escape(low) + (f"-{re.escape(high)}" if low <= high else ""))
+        if single: items.append(re.escape(single)); continue
+        items.append(re.escape(low) + (f"-{re.escape(high)}" if low <= high else ""))
     return f"[{negation}{''.join(items)}]"
 
 
@@ -37,7 +37,7 @@ def glob_pattern(pattern: str) -> re.Pattern[str]:
     segments = [""]
     for token in GLOB_TOKEN.findall(pattern):
         if token == "[": return NEVER
-        if token == "*": segments.append("")
-        elif token == "?": segments[-1] += "."
-        else: segments[-1] += char_class(token[1:-1]) if len(token) > 1 else re.escape(token)
+        if token == "*": segments.append(""); continue
+        if token == "?": segments[-1] += "."; continue
+        segments[-1] += char_class(token[1:-1]) if len(token) > 1 else re.escape(token)
     return join(segments)

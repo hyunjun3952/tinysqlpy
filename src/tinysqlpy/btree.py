@@ -65,8 +65,8 @@ class BTree:
     def walk(self, number: int, depth: int, seen: set[int]) -> Iterator[tuple[int, bytes]]:
         node = self.load(visit(number, seen), MAX_INT, depth)
         for key, value in node.entries:
-            if node.leaf: yield key, self.payload(value)
-            else: yield from self.walk(int.from_bytes(value), depth + 1, seen)
+            if node.leaf: yield key, self.payload(value); continue
+            yield from self.walk(int.from_bytes(value), depth + 1, seen)
 
     def find(self, rowid: int) -> bytes | None:
         node, depth = self.load(self.root, MAX_INT, 0), 0

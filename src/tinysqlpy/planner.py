@@ -74,10 +74,10 @@ def plan(condition: Expr | None, table: Table, offset: int) -> Lookup | RowidLoo
             affinity, collation = comparison_rules(column, other)
             if affinity is not comparison_class(column.affinity): continue
             position = column.index - offset - 1
-            if node.op is T.EQ: found.setdefault(position, (other, affinity, collation))
-            elif isinstance(node.op, T):
-                affinity, collation = comparison_rules(node.left, node.right)
-                bounds.setdefault(position, []).append((FLIPPED[node.op] if flipped else node.op, other, affinity, collation))
+            if node.op is T.EQ: found.setdefault(position, (other, affinity, collation)); continue
+            if not isinstance(node.op, T): continue
+            affinity, collation = comparison_rules(node.left, node.right)
+            bounds.setdefault(position, []).append((FLIPPED[node.op] if flipped else node.op, other, affinity, collation))
     best: Lookup | None = None
     for index in table.indexes:
         order = index.tree.order

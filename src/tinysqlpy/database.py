@@ -88,8 +88,8 @@ def target(table: Table, name: str, action: str, missing: str) -> int:
 def assign(positions: list[int], exprs: list[Expr]) -> dict[int, Expr]:
     given: dict[int, Expr] = {}
     for position, expr in zip(positions, exprs, strict=True):
-        if position == ROWID: given[position] = expr
-        else: given.setdefault(position, expr)
+        if position == ROWID: given[position] = expr; continue
+        given.setdefault(position, expr)
     return given
 
 

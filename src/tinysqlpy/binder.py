@@ -46,8 +46,8 @@ class Scope:
     def find(self, qualifier: list[str], name: str) -> list[BoundColumn]:
         found: list[BoundColumn] = []
         for source in self.named(qualifier):
-            if (position := source.table.position(name)) is not None: found.append(source.bound(position))
-            elif name in ROWID_NAMES: found.append(source.bound(ROWID))
+            if (position := source.table.position(name)) is not None: found.append(source.bound(position)); continue
+            if name in ROWID_NAMES: found.append(source.bound(ROWID))
         return found
 
     def star(self, qualifier: str | None) -> list[BoundColumn]:

@@ -88,9 +88,9 @@ class Parser:
         self.nesting += 1
         left = self.prefix()
         while (level := LEVELS.get(key := self.key(self.peek()), 0)) >= min_level:
-            if key is K.COLLATE: self.advance(); left = Collate(left, self.name())
-            elif key in PREDICATES: left = self.predicate(left)
-            else: self.advance(); left = Binary(key, left, self.expr(level + 1))
+            if key is K.COLLATE: self.advance(); left = Collate(left, self.name()); continue
+            if key in PREDICATES: left = self.predicate(left); continue
+            self.advance(); left = Binary(key, left, self.expr(level + 1))
         self.nesting -= 1
         return left
 
@@ -348,8 +348,8 @@ class Parser:
             match self.key(self.peek()):
                 case K.NOT:
                     self.advance()
-                    if self.key(self.peek()) is K.DEFERRABLE: self.defer_clause(column, negated=True)
-                    else: self.expect(K.NULL); column.not_null = True
+                    if self.key(self.peek()) is K.DEFERRABLE: self.defer_clause(column, negated=True); continue
+                    self.expect(K.NULL); column.not_null = True
                 case K.NULL: self.advance()
                 case K.PRIMARY: self.advance(); self.expect(K.KEY); column.primary_key = True
                 case K.UNIQUE: self.advance(); column.unique = True
@@ -383,9 +383,9 @@ class Parser:
         while True:
             if self.accept(K.MATCH): self.name(); continue
             if not self.accept(K.ON): return key
-            if self.accept(K.DELETE): key.on_delete = self.foreign_action()
-            elif self.accept(K.UPDATE): key.on_update = self.foreign_action()
-            else: self.expect(K.INSERT); self.foreign_action()
+            if self.accept(K.DELETE): key.on_delete = self.foreign_action(); continue
+            if self.accept(K.UPDATE): key.on_update = self.foreign_action(); continue
+            self.expect(K.INSERT); self.foreign_action()
 
     def foreign_action(self) -> str:
         if self.accept(K.SET):
