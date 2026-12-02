@@ -24,6 +24,16 @@ class Lookup:
         return [found for rowid in rowids if isinstance(rowid, int) for found in table.scan(rowid)]
 
 
+@dataclass
+class RowidLookup:
+    expr: Expr
+
+    def rows(self, table: Table, row: Record) -> list[tuple[int, Record]]:
+        key = apply_affinity(evaluate(self.expr, row), Affinity.NUMERIC)
+        if not isinstance(key, int) or not -(2 ** 63) <= key < 2 ** 63: return []
+        return list(table.scan(key))
+
+
 def conjuncts(node: Expr | None) -> Iterator[Binary]:
     match node:
         case Binary(K.AND, left, right): yield from conjuncts(left); yield from conjuncts(right)
@@ -39,12 +49,13 @@ def only_before(node: Expr, limit: int) -> bool:
 def comparison_class(affinity: Affinity) -> Affinity: return Affinity.NUMERIC if affinity in NUMERIC_AFFINITIES else affinity
 
 
-def plan(condition: Expr | None, table: Table, offset: int) -> Lookup | None:
+def plan(condition: Expr | None, table: Table, offset: int) -> Lookup | RowidLookup | None:
     found: dict[int, tuple[Expr, Affinity, str]] = {}
     for node in conjuncts(condition):
         for column, other in ((node.left, node.right), (node.right, node.left)):
-            if not isinstance(column, BoundColumn) or not offset < column.index <= offset + len(table.columns): continue
+            if not isinstance(column, BoundColumn) or not offset <= column.index <= offset + len(table.columns): continue
             if not only_before(other, offset): continue
+            if table.is_rowid(column.index - offset): return RowidLookup(other)
             affinity, collation = comparison_rules(column, other)
             if affinity is not comparison_class(column.affinity): continue
             found.setdefault(column.index - offset - 1, (other, affinity, collation))

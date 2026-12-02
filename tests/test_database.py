@@ -312,6 +312,67 @@ class IndexLookupTest(DatabaseTestCase):
             database.execute("SELECT * FROM t WHERE i + 0 = 3")
             self.assertEqual(scans, [("t", None)])
 
+
+class RowidLookupJoinTest(DatabaseTestCase):
+    setup = [
+        "CREATE TABLE t(a, r REAL, s TEXT COLLATE rtrim)",
+        "INSERT INTO t VALUES (1, 1.0, '1'), (2, 2.5, '2 '), ('2', 3, '3'), (1.0, NULL, 'x'), (1.5, 4, NULL), (NULL, 9, '4')",
+        "INSERT INTO t VALUES ('x', 1, '1  '), (x'01', 2, '5'), ('3 ', 3, ' 3'), (9223372036854775808, 4, '0'), (-1, 0, '')",
+        "CREATE TABLE g(gid INTEGER PRIMARY KEY, label TEXT)", "INSERT INTO g VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')",
+        "CREATE TABLE h(x, y)", "INSERT INTO h VALUES ('p', 1), ('q', 2), ('r', 3)",
+    ]
+
+    def test_join_lookups(self):
+        for sql in [
+            "SELECT t.rowid, g.label FROM t JOIN g ON t.a = g.gid", "SELECT t.rowid, g.label FROM t JOIN g ON g.gid = t.a",
+            "SELECT t.rowid, g.label FROM t JOIN g ON g.rowid = t.a", "SELECT t.rowid, g.label FROM t LEFT JOIN g ON g.gid = t.a",
+            "SELECT t.rowid, g.label FROM t JOIN g ON g.gid = t.r", "SELECT t.rowid, g.label FROM t JOIN g ON g.gid = t.s",
+            "SELECT t.rowid, g.label FROM t JOIN g ON t.s = g.gid",
+            "SELECT t.rowid, g.label FROM t LEFT JOIN g ON g.gid = t.s",
+            "SELECT t.rowid, g.label FROM t JOIN g ON g.gid = t.a + 1",
+            "SELECT t.rowid, g.label FROM t JOIN g ON g.gid = 2", "SELECT t.rowid, g.label FROM t LEFT JOIN g ON g.gid = NULL",
+            "SELECT t.rowid, g.label FROM t JOIN g ON g.gid = t.a AND g.label = 'b'",
+            "SELECT t.rowid, g.label FROM t LEFT JOIN g ON g.gid = t.a AND g.label = 'b'",
+            "SELECT t.rowid, g.label FROM t, g WHERE g.gid = t.a", "SELECT t.rowid, h.x FROM t JOIN h ON h.rowid = t.a",
+            "SELECT t.rowid, h.x FROM t LEFT JOIN h ON h.rowid = t.r", "SELECT t.rowid, h.x FROM t JOIN h ON h.y = t.a",
+            "SELECT t.rowid, g.label FROM t JOIN g ON g.gid = t.a COLLATE nocase",
+            "SELECT t.rowid, g.label FROM t JOIN g ON g.gid = t.a COLLATE rtrim",
+        ]:
+            self.assert_like_sqlite(f"{sql} ORDER BY 1, 2")
+
+    def test_single_table_lookups(self):
+        for sql in [
+            "SELECT label FROM g WHERE gid = 1 + 1", "SELECT label FROM g WHERE gid = '2'", "SELECT label FROM g WHERE gid = 2.0",
+            "SELECT label FROM g WHERE gid = 2.5", "SELECT label FROM g WHERE gid = NULL", "SELECT label FROM g WHERE gid = 'x'",
+            "SELECT label FROM g WHERE gid = 9223372036854775808", "SELECT label FROM g WHERE gid = 1e30",
+            "SELECT label FROM g WHERE gid = x'01'", "SELECT label FROM g WHERE gid = ' 3 '",
+            "SELECT label FROM g WHERE gid = '3x'",
+            "SELECT label FROM g WHERE gid = -9223372036854775808", "SELECT label FROM g WHERE rowid = 2 + 2 AND label = 'd'",
+        ]:
+            self.assert_like_sqlite(sql)
+
+    def test_lookups_avoid_full_scans(self):
+        database = self.database()
+        scans = []
+        original = Table.scan
+
+        def counting(table, key=None):
+            scans.append((table.name, key))
+            return original(table, key)
+        with patch.object(Table, "scan", counting):
+            for sql in [
+                "SELECT * FROM t JOIN g ON g.gid = t.a", "SELECT * FROM t LEFT JOIN g ON t.r = g.rowid",
+                "SELECT * FROM t JOIN g ON t.s = g.gid",
+            ]:
+                with self.subTest(sql=sql):
+                    scans.clear()
+                    database.execute(sql)
+                    self.assertEqual(sum(name == "g" and key is None for name, key in scans), 0)
+            scans.clear()
+            database.execute("SELECT * FROM t JOIN g ON g.gid + 0 = t.a")
+            self.assertEqual(sum(name == "g" and key is None for name, key in scans), 1)
+
+
 class LimitTest(DatabaseTestCase):
     def test_limit(self):
         for clause in [
