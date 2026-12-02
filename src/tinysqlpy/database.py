@@ -51,6 +51,7 @@ from .nodes import (
 )
 from .pager import SCHEMA_COOKIE, Pager
 from .parser import parse_stmt
+from .planner import plan
 from .record import encode_record
 from .table import ROWID, ROWID_NAMES, Table
 from .tokens import TokenKind as T
@@ -215,12 +216,14 @@ def aggregate_rows(groups: list[list[Record]], calls: list[Call], width: int) ->
     return [(*(group[0] if group else (None,) * width), *(compute(call, group) for call in calls)) for group in groups]
 
 
-def join_rows(rows: list[Record], table: Table, on: Expr | None, left: bool) -> list[Record]:
-    inner = [(rowid, *values) for rowid, values in table.scan()]
+def join_rows(rows: list[Record], table: Table, offset: int, on: Expr | None, left: bool) -> list[Record]:
+    lookup = plan(on, table, offset)
+    inner: list[Record] = [] if lookup else [(rowid, *values) for rowid, values in table.scan()]
     padding = (None,) * (len(table.columns) + 1)
     joined: list[Record] = []
     for row in rows:
-        found = [pair for other in inner if matches(on, pair := (*row, *other))]
+        others = [(rowid, *values) for rowid, values in lookup.rows(table, row)] if lookup else inner
+        found = [pair for other in others if matches(on, pair := (*row, *other))]
         joined.extend(found or ([(*row, *padding)] if left else []))
     return joined
 
@@ -540,9 +543,11 @@ class Database:
         source: list[Record] = [()]
         if tables:
             key = None if statement.joins else rowid_key(where, tables[0])
-            source = [(rowid, *values) for rowid, values in tables[0].scan(key)]
-        for join, on, table in zip(statement.joins, ons, tables[1:], strict=True):
-            source = join_rows(source, table, on, join.left)
+            lookup = plan(where, tables[0], 0) if key is None and not statement.joins else None
+            found = lookup.rows(tables[0], ()) if lookup else tables[0].scan(key)
+            source = [(rowid, *values) for rowid, values in found]
+        for join, on, inner in zip(statement.joins, ons, scope.sources[1:], strict=True):
+            source = join_rows(source, inner.table, inner.offset, on, join.left)
         rows: list[Record] = [row for row in source if matches(where, row)]
         if calls or keys: rows = aggregate_rows(group_rows(rows, keys), calls, width)
         for term, expr in reversed(order): sort_rows(rows, term, expr)

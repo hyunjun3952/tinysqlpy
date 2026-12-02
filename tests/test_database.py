@@ -17,6 +17,7 @@ from tinysqlpy.database import Database
 from tinysqlpy.errors import SQLError
 from tinysqlpy.nodes import Literal, Row
 from tinysqlpy.pager import JOURNAL_MAGIC
+from tinysqlpy.table import Table
 
 SETUP = ["CREATE TABLE t(a, b DEFAULT 10)", "INSERT INTO t VALUES (1, 'x'), (2, NULL)", "INSERT INTO t(a) VALUES (3)"]
 
@@ -248,6 +249,68 @@ class IndexTest(DatabaseTestCase):
         ]:
             self.assert_like_sqlite(sql)
 
+
+class IndexLookupTest(DatabaseTestCase):
+    setup = [
+        "CREATE TABLE t(i INTEGER, s TEXT, n NUMERIC, b, c TEXT COLLATE nocase, r REAL)",
+        "INSERT INTO t VALUES (1, 'a', 1, 'x', 'Ab', 1.0), (2, '2', '2', 2, 'ab', 2), (2, 'B', 2.5, '2', 'AB', 2.5)",
+        "INSERT INTO t VALUES (NULL, NULL, NULL, NULL, NULL, NULL)",
+        "INSERT INTO t VALUES (3, '3', 'z', x'01', 'c', 3), (3, 3, 3, 3.0, 'C', 3.0), (-1, '', '', '', '', -1)",
+        "CREATE INDEX ii ON t(i)", "CREATE INDEX isn ON t(s, n)", "CREATE INDEX ib ON t(b)", "CREATE INDEX ic ON t(c)",
+        "CREATE INDEX ir ON t(r DESC)", "CREATE INDEX inn ON t(n)",
+        "CREATE TABLE u(i INTEGER, s TEXT, b)",
+        "INSERT INTO u VALUES (1, 'a', 1), (2, '2', '2'), (3, 3, x'01'), (9, 'q', NULL), (2, 'B', 2)",
+        "CREATE INDEX ui ON u(i)", "CREATE INDEX us ON u(s)", "CREATE INDEX ub ON u(b)",
+    ]
+
+    def test_lookups(self):
+        for sql in [
+            "SELECT rowid FROM t WHERE i = 2", "SELECT rowid FROM t WHERE i = '2'", "SELECT rowid FROM t WHERE i = 2.0",
+            "SELECT rowid FROM t WHERE 3 = i", "SELECT rowid FROM t WHERE i = NULL", "SELECT rowid FROM t WHERE i = 'x'",
+            "SELECT rowid FROM t WHERE s = '2'", "SELECT rowid FROM t WHERE s = 2", "SELECT rowid FROM t WHERE s = 3 AND n = 3",
+            "SELECT rowid FROM t WHERE s = '3' AND n = '3'", "SELECT rowid FROM t WHERE n = 2",
+            "SELECT rowid FROM t WHERE n = '2.0'",
+            "SELECT rowid FROM t WHERE n = 'z'", "SELECT rowid FROM t WHERE b = 2", "SELECT rowid FROM t WHERE b = '2'",
+            "SELECT rowid FROM t WHERE b = 3", "SELECT rowid FROM t WHERE b = x'01'", "SELECT rowid FROM t WHERE c = 'ab'",
+            "SELECT rowid FROM t WHERE c = 'AB' COLLATE binary", "SELECT rowid FROM t WHERE c COLLATE binary = 'ab'",
+            "SELECT rowid FROM t WHERE r = 2", "SELECT rowid FROM t WHERE r = '3'", "SELECT rowid FROM t WHERE r = -1 AND i = -1",
+            "SELECT rowid FROM t WHERE i = 2 AND s = 'B'", "SELECT rowid FROM t WHERE i = 2 OR i = 3",
+            "SELECT rowid FROM t WHERE i = s",
+            "SELECT rowid FROM t WHERE i = 1 + 1", "SELECT rowid FROM t WHERE i IS 2",
+            "SELECT rowid FROM t WHERE i = 2 AND rowid > 3",
+        ]:
+            self.assert_like_sqlite(f"{sql} ORDER BY rowid")
+
+    def test_join_lookups(self):
+        for sql in [
+            "SELECT t.rowid, u.rowid FROM t JOIN u ON u.i = t.i",
+            "SELECT t.rowid, u.rowid FROM t JOIN u ON t.i = u.i AND u.s = t.s",
+            "SELECT t.rowid, u.rowid FROM t LEFT JOIN u ON u.i = t.i + 1", "SELECT t.rowid, u.rowid FROM t JOIN u ON u.s = t.s",
+            "SELECT t.rowid, u.rowid FROM t JOIN u ON u.b = t.b", "SELECT t.rowid, u.rowid FROM t JOIN u ON u.i = t.n",
+            "SELECT t.rowid, u.rowid FROM t, u WHERE u.i = t.i", "SELECT t.rowid, u.rowid FROM t JOIN u ON u.i = 2",
+            "SELECT t.rowid, u.rowid FROM t LEFT JOIN u ON u.i = t.i AND u.s = 'B'",
+            "SELECT t.rowid, u.rowid FROM t JOIN u ON u.i = u.b",
+        ]:
+            self.assert_like_sqlite(f"{sql} ORDER BY 1, 2")
+
+    def test_lookups_avoid_full_scans(self):
+        database = self.database()
+        scans = []
+        original = Table.scan
+
+        def counting(table, key=None):
+            scans.append((table.name, key))
+            return original(table, key)
+        with patch.object(Table, "scan", counting):
+            database.execute("SELECT * FROM t WHERE i = 3")
+            self.assertLessEqual(len(scans), 2)
+            self.assertTrue(all(key is not None for _, key in scans))
+            scans.clear()
+            database.execute("SELECT * FROM t JOIN u ON u.i = t.i")
+            self.assertEqual(sum(name == "u" and key is None for name, key in scans), 0)
+            scans.clear()
+            database.execute("SELECT * FROM t WHERE i + 0 = 3")
+            self.assertEqual(scans, [("t", None)])
 
 class LimitTest(DatabaseTestCase):
     def test_limit(self):
