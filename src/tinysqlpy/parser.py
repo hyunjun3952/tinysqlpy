@@ -46,6 +46,8 @@ from .tokens import TokenKind as T
 AND_LEVEL, NOT_LEVEL, PREDICATE_LEVEL, UNARY_LEVEL = 2, 3, 4, 11
 MAX_NESTING = 100
 CONSTANTS = {T.INTEGER, T.REAL, T.STR, T.BLOB, K.NULL, K.CURRENT_DATE, K.CURRENT_TIME, K.CURRENT_TIMESTAMP}
+PLAIN_LITERALS = {T.INTEGER, T.REAL, T.STR, T.BLOB}
+LIST_ENDS = {T.COMMA, T.RPAREN}
 PREDICATES = {K.NOT, K.IS, K.IN, K.LIKE, K.GLOB, K.REGEXP, K.MATCH, K.BETWEEN, K.ISNULL, K.NOTNULL}
 LEVELS: dict[K | T, int] = {
     K.OR: 1, K.AND: AND_LEVEL, T.EQ: PREDICATE_LEVEL, T.NE: PREDICATE_LEVEL, **dict.fromkeys(PREDICATES, PREDICATE_LEVEL),
@@ -81,6 +83,8 @@ class Parser:
 
     def expr(self, min_level: int = 1) -> Expr:
         if self.nesting >= MAX_NESTING: raise SQLError("parser stack overflow")
+        if (token := self.tokens[self.pos]).kind in PLAIN_LITERALS and self.tokens[self.pos + 1].kind in LIST_ENDS:
+            self.pos += 1; return Literal(token.value)
         self.nesting += 1
         left = self.prefix()
         while (level := LEVELS.get(key := self.key(self.peek()), 0)) >= min_level:

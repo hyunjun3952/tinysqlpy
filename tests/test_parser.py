@@ -8,6 +8,7 @@ from tinysqlpy.nodes import (
     Binary,
     Call,
     Check,
+    Collate,
     Column,
     ColumnDef,
     Commit,
@@ -17,6 +18,7 @@ from tinysqlpy.nodes import (
     DropIndex,
     DropTable,
     ForeignKey,
+    In,
     IndexColumn,
     Insert,
     Join,
@@ -230,6 +232,16 @@ class InsertTest(ParserTestCase):
         ]:
             with self.subTest(sql=sql):
                 self.assertEqual(parse_stmt(sql), expected)
+
+    def test_literal_before_operator(self):
+        one, two = Literal(1), Literal(2)
+        for values, expected in [
+            ("1, 'a', x'01', 1.5", (one, Literal("a"), Literal(b"\x01"), Literal(1.5))),
+            ("1 + 2, 2", (Binary(T.PLUS, one, two), two)), ("1 COLLATE nocase, 2", (Collate(one, "nocase"), two)),
+            ("1 IN (1, 2), 2", (In(one, (one, two)), two)), ("-1, 2", (Unary(T.MINUS, one), two)), ("(1), (2)", (one, two)),
+        ]:
+            with self.subTest(values=values):
+                self.assertEqual(parse_stmt(f"INSERT INTO t VALUES ({values})"), Insert("t", (), (expected,)))
 
     def test_syntax_errors(self):
         for sql, near in [
