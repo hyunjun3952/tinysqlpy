@@ -20,7 +20,7 @@ from .evaluator import (
     sort_key,
     truth,
 )
-from .index import Index, IndexTree
+from .index import Index, IndexTree, staged
 from .keywords import Keyword as K
 from .nodes import (
     Affinity,
@@ -419,8 +419,9 @@ class Database:
             if kind == "index": raise SQLError(f"index {statement.name} already exists")
             raise SQLError(f"there is already a {kind} named {statement.name}")
         index = build_index(statement, table, lambda order: IndexTree.create(self.pager, order))
-        for rowid, values in table.scan(): index.insert(rowid, values)
-        row = ("index", statement.name, table.name, index.tree.root, index_sql(sql, statement))
+        with staged([index]):
+            for rowid, values in table.scan(): index.add(rowid, values)
+        row =("index", statement.name, table.name, index.tree.root, index_sql(sql, statement))
         schema = self.schema()
         schema.put(max((rowid for rowid, _ in schema.scan()), default=0) + 1, encode_record(row))
         self.pager.set_header(SCHEMA_COOKIE, self.pager.header(SCHEMA_COOKIE) + 1)
@@ -457,14 +458,15 @@ class Database:
             raise SQLError(f"table {statement.table} has {len(positions)} columns but {count} values were supplied")
         last = table.last_rowid()
         rows: dict[int, Record] = {}
-        for exprs in bound_rows:
-            given = assign(positions, exprs)
-            rowid = new_rowid(given.pop(ROWID, None), last, table, rows)
-            _, values = build_row(table, rowid, table.defaults, given)
-            if rowid in table or rowid in rows: raise rowid_error(table)
-            for index in table.indexes: index.insert(rowid, values)
-            rows[rowid] = values; last = rowid if last is None else max(last, rowid)
-        table.insert(rows)
+        with staged(table.indexes):
+            for exprs in bound_rows:
+                given = assign(positions, exprs)
+                rowid = new_rowid(given.pop(ROWID, None), last, table, rows)
+                _, values = build_row(table, rowid, table.defaults, given)
+                if rowid in table or rowid in rows: raise rowid_error(table)
+                for index in table.indexes: index.add(rowid, values)
+                rows[rowid] = values; last = rowid if last is None else max(last, rowid)
+            table.insert(rows)
 
     def update(self, statement: Update) -> None:
         table = self.writable(statement.table)
@@ -477,21 +479,23 @@ class Database:
         matched = {rowid: values for rowid, values in rows.items() if matches(where, (rowid, *values))}
         rowids = set(rows)
         updated: dict[int, Record] = {}
-        for rowid, old in matched.items():
-            new_id, values = build_row(table, rowid, old, changes)
-            rowids.remove(rowid)
-            if new_id in rowids: raise rowid_error(table)
-            rowids.add(new_id); updated[new_id] = values
-            for index in table.indexes: index.replace(rowid, old, new_id, values)
-        table.delete(matched.keys() - updated); table.insert(updated)
+        with staged(table.indexes):
+            for rowid, old in matched.items():
+                new_id, values = build_row(table, rowid, old, changes)
+                rowids.remove(rowid)
+                if new_id in rowids: raise rowid_error(table)
+                rowids.add(new_id); updated[new_id] = values
+                for index in table.indexes: index.replace(rowid, old, new_id, values)
+            table.delete(matched.keys() - updated); table.insert(updated)
 
     def delete(self, statement: Delete) -> None:
         table = self.writable(statement.table)
         where = bind_optional(statement.where, table)
         rows = table.scan(rowid_key(where, table))
         matched = {rowid: values for rowid, values in rows if matches(where, (rowid, *values))}
-        table.delete(matched)
-        for index in table.indexes: index.remove(matched.items())
+        with staged(table.indexes):
+            table.delete(matched)
+            for index in table.indexes: index.remove(matched.items())
 
     def select(self, statement: Select) -> Rows:
         scope = Scope()
