@@ -131,6 +131,7 @@ def require_shallow(node: Expr) -> None:
 
 
 def bind(node: Expr, scope: Scope | Table | None, aliases: dict[str, Expr] | None = None, calls: bool = False) -> Expr:
+    if isinstance(node, Literal): return node
     require_shallow(node)
     bound = bind_tree(node, Scope(scope) if isinstance(scope, Table) else scope, aliases or {})
     if not calls and (call := find_call(bound)): raise misuse(call)
