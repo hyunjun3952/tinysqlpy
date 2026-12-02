@@ -158,14 +158,15 @@ def bind(node: Expr, scope: Scope | Table | None, aliases: dict[str, Expr] | Non
     return bound
 
 
-def lift(node: Expr, calls: list[Call], width: int) -> Expr:
-    def child(part: Expr) -> Expr: return lift(part, calls, width)
+def lift(node: Expr, calls: list[Call], keys: list[Expr], width: int) -> Expr:
+    def child(part: Expr) -> Expr: return lift(part, calls, keys, width)
     def optional(part: Expr | None) -> Expr | None: return None if part is None else child(part)
     match node:
+        case _ if node in keys: return BoundColumn(width + keys.index(node), Affinity.BLOB)
         case Call() if is_aggregate(node):
             if inner := next(filter(None, map(find_call, node.args)), None): raise misuse(inner)
             if node not in calls: calls.append(node)
-            return BoundColumn(width + calls.index(node), Affinity.BLOB)
+            return BoundColumn(width + len(keys) + calls.index(node), Affinity.BLOB)
         case Call(name, args, star): return Call(name, tuple(map(child, args)), star)
         case Cast(operand, type_name): return Cast(child(operand), type_name)
         case Case(base, whens, other):

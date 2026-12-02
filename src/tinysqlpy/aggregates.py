@@ -41,6 +41,15 @@ def add_integers(numbers: list[int | float]) -> int:
     return total
 
 
+def representative(group: list[Record], calls: list[Call], width: int) -> Record:
+    if not group: return (None,) * width
+    if len(extremes := [call for call in calls if fold(call.name) in ("min", "max")]) != 1: return group[0]
+    arg, collation = extremes[0].args[0], comparison_collation(extremes[0].args[0], Literal(None))
+    keyed = [(sort_key(collate(value, collation)), row) for row in group if (value := evaluate(arg, row)) is not None]
+    if not keyed: return group[0]
+    return (min if fold(extremes[0].name) == "min" else max)(keyed, key=lambda pair: pair[0])[1]
+
+
 def compute(call: Call, rows: list[Record]) -> Value:
     if not call.args: return len(rows)
     arg: Expr = call.args[0]

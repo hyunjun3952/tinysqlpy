@@ -192,6 +192,27 @@ class AggregateTest(DatabaseTestCase):
         self.assertEqual(database.execute("SELECT total(a) FROM u"), [(9.223372036854776e18,)])
 
 
+class BareColumnTest(DatabaseTestCase):
+    setup = [
+        "CREATE TABLE t(g, a, b TEXT COLLATE nocase)",
+        "INSERT INTO t VALUES (1, 5, 'first'), (1, 5, 'second'), (1, 2, 'low1'), (1, 2, 'low2'), (1, NULL, 'nul'), "
+        "(2, NULL, 'n1'), (3, 7, 'x'), (3, 9, 'Y'), (4, 1, 'p'), (4.0, 8, 'q')",
+    ]
+
+    def test_bare_columns_follow_min_and_max(self):
+        for sql in [
+            "SELECT max(a), b FROM t", "SELECT min(a), b FROM t", "SELECT max(a), max(a), b, a FROM t",
+            "SELECT max(a), count(*), sum(a), b FROM t", "SELECT max(a) + 1, b FROM t", "SELECT max(a * -1), b FROM t",
+            "SELECT max(b), a FROM t", "SELECT min(b COLLATE binary), a FROM t",
+            "SELECT g, max(a), b FROM t GROUP BY g", "SELECT g, min(a), b FROM t GROUP BY g",
+            "SELECT g, max(a) FROM t GROUP BY g ORDER BY b", "SELECT max(a), b FROM t WHERE a IS NULL",
+            "SELECT max(a), b FROM t WHERE 0", "SELECT max(a, 3), b FROM t", "SELECT b, count(*) FROM t GROUP BY g",
+            "SELECT g + 1, g, max(a) FROM t GROUP BY g + 1", "SELECT g + 1, min(a) FROM t GROUP BY g + 1 ORDER BY g + 1 DESC",
+            "SELECT max(a), b FROM t GROUP BY g ORDER BY max(a) DESC",
+        ]:
+            self.assert_like_sqlite(sql)
+
+
 class FunctionTest(DatabaseTestCase):
     setup = [
         "CREATE TABLE t(a, b TEXT, c REAL)",

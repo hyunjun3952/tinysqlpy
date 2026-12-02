@@ -5,7 +5,7 @@ from collections.abc import Callable, Container, Generator
 from contextlib import contextmanager
 from typing import Any
 
-from .aggregates import compute
+from .aggregates import compute, representative
 from .binder import Scope, bind, find_call, lift, require_shallow
 from .btree import BTree
 from .catalog import AUTO_INDEX, auto_index, build_index, build_table, index_sql, require_supported, schema_row, schema_sql
@@ -190,8 +190,11 @@ def group_rows(rows: list[Record], keys: list[Expr]) -> list[list[Record]]:
     return [groups[key] for key in sorted(groups)]
 
 
-def aggregate_rows(groups: list[list[Record]], calls: list[Call], width: int) -> list[Record]:
-    return [(*(group[0] if group else (None,) * width), *(compute(call, group) for call in calls)) for group in groups]
+def aggregate_rows(groups: list[list[Record]], keys: list[Expr], calls: list[Call], width: int) -> list[Record]:
+    return [
+        (*representative(group, calls, width), *(evaluate(key, group[0]) for key in keys), *(compute(c, group) for c in calls))
+        for group in groups
+    ]
 
 
 def join_rows(rows: list[Record], table: Table, offset: int, on: Expr | None, left: bool) -> list[Record]:
@@ -529,8 +532,9 @@ class Database:
         ]
         calls: list[Call] = []
         width = scope.width
-        results = [lift(result, calls, width) for result in results]
-        order = [(term, lift(expr, calls, width)) for term, expr in order]
+        slots: list[Expr] = [key for key in keys if not isinstance(key, BoundColumn)]
+        results = [lift(result, calls, slots, width) for result in results]
+        order = [(term, lift(expr, calls, slots, width)) for term, expr in order]
         limit, offset = bind_optional(statement.limit, None), bind_optional(statement.offset, None)
         source: list[Record] = [()]
         if tables:
@@ -542,7 +546,7 @@ class Database:
             source = join_rows(source, inner.table, inner.offset, on, join.left)
         accepts = predicate(where)
         rows: list[Record] = [row for row in source if accepts(row)]
-        if calls or keys: rows = aggregate_rows(group_rows(rows, keys), calls, width)
+        if calls or keys: rows = aggregate_rows(group_rows(rows, keys), slots, calls, width)
         for term, expr in reversed(order): sort_rows(rows, term, expr)
         runs = [compile_expr(result) for result in results]
         return [tuple(run(row) for run in runs) for row in limit_rows(rows, limit, offset)]
