@@ -16,6 +16,8 @@ from .record import decode_record, encode_record, encode_varint, read_varint
 from .values import Record
 
 INTERIOR, LEAF = 2, 10
+KEY_CACHE = 100_000
+PAGE_CACHE = 512
 
 type Key = tuple[Any, ...]
 type Path = list[tuple[int, int]]
@@ -61,6 +63,8 @@ class IndexTree:
         self.pager, self.root, self.order = pager, root, order
         self.nodes: dict[int, Node] = {}
         self.dirty: set[int] = set()
+        self.keys: dict[bytes, Key] = {}
+        self.parsed: dict[bytes, Node] = {}
 
     @classmethod
     def create(cls, pager: Pager, order: Order) -> "IndexTree":
@@ -74,8 +78,8 @@ class IndexTree:
     def seek(self, prefix: Record) -> Iterator[bytes]:
         target = self.order.key(prefix)
         for cell in self.walk(self.root, 0, set(), target):
-            if self.order.key(decode_record(payload := self.payload(cell)))[:len(target)] != target: return
-            yield payload
+            if self.key(cell)[:len(target)] != target: return
+            yield self.payload(cell)
 
     def walk(self, number: int, depth: int, seen: set[int], low: Key | None) -> Iterator[bytes]:
         node = self.load(visit(number, seen), depth)
@@ -117,7 +121,14 @@ class IndexTree:
         local = cell[offset:offset + self.local_size(size)]
         return local + b"".join(chunk for _, chunk in self.overflow(cell))
 
-    def key(self, cell: bytes) -> Key: return self.order.key(decode_record(self.payload(cell)))
+    def key(self, cell: bytes) -> Key:
+        if (found := self.keys.get(cell)) is not None: return found
+        key = self.order.key(decode_record(self.payload(cell)))
+        size, _ = read_varint(cell, 0)
+        if self.local_size(size) < size: return key
+        if len(self.keys) >= KEY_CACHE: self.keys.clear()
+        self.keys[cell] = key
+        return key
 
     def make_cell(self, payload: bytes) -> bytes:
         local = self.local_size(len(payload))
@@ -139,7 +150,14 @@ class IndexTree:
 
     def load(self, number: int, depth: int) -> Node:
         if depth > MAX_DEPTH: raise malformed()
-        page, usable = self.pager.read(number), self.pager.usable
+        page = self.pager.read(number)
+        if (node := self.parsed.get(page)) is None:
+            if len(self.parsed) >= PAGE_CACHE: self.parsed.clear()
+            node = self.parsed[page] = self.parse(page)
+        return Node(list(node.cells), list(node.children))
+
+    def parse(self, page: bytes) -> Node:
+        usable = self.pager.usable
         if (kind := page[0]) not in (INTERIOR, LEAF): raise malformed()
         pointers = 8 if kind == LEAF else 12
         count = int.from_bytes(page[3:5])
