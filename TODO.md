@@ -35,9 +35,9 @@
 
 - [x] 스칼라 함수: `abs`, `length`, `lower`, `upper`, `typeof`, `substr`, `trim`, `replace`, `instr`, `round`, `coalesce`, `ifnull`, `nullif`, `iif`, `min`/`max`
 - [x] `CAST`, `CASE`
+- [x] 파일 잠금: 한 연결만 파일을 열 수 있음
 
 ## 필요해지면
 
-- 파일 잠금
 - 테이블 제약(`PRIMARY KEY (a, b)` 등)
 - 트리거, 뷰, CTE, 윈도우 함수, 서브쿼리, `ALTER`, `PRAGMA`, `ATTACH`, upsert, WAL

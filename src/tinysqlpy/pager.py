@@ -1,5 +1,6 @@
 import os
 import struct
+import sys
 from collections import OrderedDict
 from collections.abc import Iterator
 from contextlib import suppress
@@ -8,11 +9,17 @@ from typing import IO
 
 from .errors import SQLError, malformed
 
+if sys.platform == "win32":
+    import msvcrt
+else:
+    import fcntl
+
 MAGIC = b"SQLite format 3\x00"
 JOURNAL_MAGIC = bytes.fromhex("d9d505f920a163d7")
 PAGE_SIZE = 4096
 SECTOR_SIZE = 512
 PENDING_BYTE = 1 << 30
+LOCK_BYTE = 1 << 40
 CACHE_PAGES = 2000
 FREE_HEAD, FREE_COUNT, SCHEMA_COOKIE = 32, 36, 40
 
@@ -111,6 +118,16 @@ def open_file(path: str, create: bool) -> IO[bytes]:
     except OSError as error: raise SQLError("unable to open database file") from error
 
 
+def lock(file: IO[bytes]) -> None:
+    descriptor = file.fileno()
+    try:
+        if sys.platform != "win32": fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB); return
+        os.lseek(descriptor, LOCK_BYTE, os.SEEK_SET)
+        try: msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+        finally: os.lseek(descriptor, 0, os.SEEK_SET)
+    except OSError as error: raise SQLError("database is locked") from error
+
+
 class Pager:
     def __init__(self, path: str | None = None) -> None:
         self.path = None if path is None else os.path.realpath(path)
@@ -136,6 +153,7 @@ class Pager:
         self.size = self.committed = 0
         self.counter = b""
         try:
+            lock(self.file)
             self.watch = FileIO(self.path)
             self.identity = os.fstat(self.watch.fileno())
             journal = f"{self.path}-journal"

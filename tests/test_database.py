@@ -936,9 +936,11 @@ class FileTest(FileTestCase):
         with self.assertRaisesRegex(SQLError, "attempt to write a readonly database"):
             database.execute("INSERT INTO t VALUES (2)")
         self.assertEqual(database.execute("SELECT * FROM t"), [(1,)])
-        database.execute("COMMIT")
+        database.execute("COMMIT"); database.close()
         with open(journal, "wb") as file: file.write(bytes(512))
-        self.assertEqual(self.file_database().execute("SELECT * FROM t"), [(1,)])
+        reopened = self.file_database()
+        self.assertEqual(reopened.execute("SELECT * FROM t"), [(1,)])
+        reopened.close()
         with open(journal, "wb") as file: file.write(JOURNAL_MAGIC)
         with self.assertRaisesRegex(SQLError, "attempt to write a readonly database"): Database(self.path)
         self.assertTrue(os.path.exists(journal))
@@ -1550,10 +1552,10 @@ class UniqueKeyTest(FileTestCase):
 
     def test_outside_changes_are_seen(self):
         first = self.file_database([*self.setup, "INSERT INTO t VALUES (3, 3, 'c')"])
-        second = self.file_database(["INSERT INTO t VALUES (4, 4, 'd')", "DELETE FROM t WHERE id = 1"])
+        self.sqlite("INSERT INTO t VALUES (4, 4, 'd')", "DELETE FROM t WHERE id = 1")
         with self.assertRaisesRegex(SQLError, "UNIQUE constraint failed: t.u"): first.execute("INSERT INTO t VALUES (5, 4, 'e')")
         first.execute("INSERT INTO t VALUES (5, 1, 'a')")
-        self.assertEqual([row[0] for row in second.execute("SELECT * FROM t") or []], [2, 3, 4, 5])
+        self.assertEqual([row[0] for row in first.execute("SELECT * FROM t") or []], [2, 3, 4, 5])
 
 
 class DropTableTest(DatabaseTestCase):

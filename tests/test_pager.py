@@ -1,5 +1,7 @@
 import os
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from typing import override
@@ -142,3 +144,28 @@ class HeaderTest(PagerTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LockTest(PagerTestCase):
+    def test_second_open_is_refused_until_the_first_closes(self):
+        first = self.pager(self.path)
+        first.allocate(); first.commit()
+        with self.assertRaisesRegex(SQLError, "^database is locked$"): Pager(self.path).open()
+        first.close()
+        self.assertEqual(self.pager(self.path).size, 1)
+
+    def test_other_process_is_refused(self):
+        self.pager(self.path)
+        code = "import sys; from tinysqlpy.pager import Pager; Pager(sys.argv[1]).open()"
+        result = subprocess.run([sys.executable, "-c", code, self.path], capture_output=True, text=True)
+        self.assertIn("SQLError: database is locked", result.stderr)
+
+    def test_sqlite_can_still_read(self):
+        pager = self.pager(self.path)
+        pager.allocate(); pager.commit()
+        self.assertEqual(self.sqlite("PRAGMA schema_version"), [[(0,)]])
+
+    def test_failed_open_leaves_no_lock(self):
+        with open(self.path, "wb") as file: file.write(b"not a database" * 10)
+        for _ in range(2):
+            with self.assertRaisesRegex(SQLError, "file is not a database"): Pager(self.path).open()
