@@ -47,7 +47,7 @@ class TokenKind(Enum):
     SEMICOLON = auto()     # ;
     EOF = auto()
 
-@dataclass
+@dataclass(slots=True)
 class Token:
     kind: TokenKind
     start: int

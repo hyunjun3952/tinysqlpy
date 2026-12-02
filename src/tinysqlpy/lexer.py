@@ -143,15 +143,15 @@ class Lexer:
             case _: return self.operator(), None
 
     def simple_token(self) -> Token | None:
-        if not (found := SIMPLE_TOKEN.match(self.src, self.pos)): return None
-        group = cast(int, found.lastindex)
-        text, start, self.pos = found.group(group), found.start(group), found.end()
-        match group:
-            case 1: kind, value = self.word_kind(text)
-            case 2: kind, value = TokenKind.INTEGER, int(text)
-            case 3: kind, value = TokenKind.STR, text[1:-1]
-            case _: kind, value = OPERATORS[text], None
-        return Token(kind, start, self.pos, value)
+        if (found := SIMPLE_TOKEN.match(self.src, self.pos)) is None: return None
+        group = found.lastindex or 0
+        text, start, self.pos = found[group], found.start(group), found.end()
+        if group == 1:
+            if (keyword := lookup(text)) is not None: return Token(TokenKind.KEYWORD, start, self.pos, keyword)
+            return Token(TokenKind.IDENT, start, self.pos)
+        if group == 2: return Token(TokenKind.INTEGER, start, self.pos, int(text))
+        if group == 3: return Token(TokenKind.STR, start, self.pos, text[1:-1])
+        return Token(OPERATORS[text], start, self.pos)
 
     def tokenize(self) -> list[Token]:
         tokens: list[Token] = []
