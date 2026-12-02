@@ -313,6 +313,73 @@ class IndexLookupTest(DatabaseTestCase):
             self.assertEqual(scans, [("t", None)])
 
 
+class RangeLookupTest(DatabaseTestCase):
+    setup = [
+        "CREATE TABLE t(i INTEGER, s TEXT, n NUMERIC, b, c TEXT COLLATE nocase, r REAL, k INTEGER)",
+        "INSERT INTO t VALUES (-3, 'a', -3, 'x', 'Ab', -3, 1), (0, 'b', 0, 0, 'ab', 0, 1), (1, '1', 1, 1, 'AB', 1.5, 1)",
+        "INSERT INTO t VALUES (2, '2', '2', '2', 'b', 2, 2), (2, 'B', 2.5, x'01', 'B', 2.5, 2), (3, '3', 3, 3.5, 'c', 3, 2)",
+        "INSERT INTO t VALUES (5, 'z', 'z', NULL, 'C', 5, 3), (10, '10', 10, 'a', 'd', 10, 3)",
+        "INSERT INTO t VALUES (NULL, NULL, NULL, NULL, NULL, NULL, 3)",
+        "INSERT INTO t VALUES ('x', 'x', 'x', x'ff', 'x', 7, NULL), (2.5, 'y', 2.5, '', '', 2.5, 1)",
+        "CREATE INDEX ii ON t(i)", "CREATE INDEX isn ON t(s, n)", "CREATE INDEX ib ON t(b)", "CREATE INDEX ic ON t(c)",
+        "CREATE INDEX ir ON t(r DESC)", "CREATE INDEX ik ON t(k, i)",
+        "CREATE TABLE u(i INTEGER, s TEXT)", "INSERT INTO u VALUES (0, 'a'), (2, 'b'), (3, '3'), (NULL, 'c'), (9, 'z')",
+        "CREATE INDEX ui ON u(i)", "CREATE INDEX us ON u(s)",
+    ]
+
+    def test_ranges(self):
+        for sql in [
+            "i > 2", "i >= 2", "i < 2", "i <= 2", "2 < i", "2 >= i", "i > 1 AND i < 5", "i >= 1 AND i <= 3", "i > 3 AND i < 3",
+            "i >= 2 AND i <= 2", "i > 2.5", "i >= 2.5", "i < 2.5", "i > '2'", "i > 'x'", "i < 'x'", "i > 'a'", "i < 'a'",
+            "i > NULL", "i < NULL", "i > -100", "i < 100", "i > 100", "i < -100", "i > 1 + 1", "i > i", "i <= 2 AND i >= -3",
+            "s >= 'b'", "s > 5", "s < 5", "s > '2'", "s <= '2' AND s > '1'", "s = 'a' AND n > 1", "s = '2' AND n <= 2.5",
+            "s = '2' AND n >= 2 AND n < 3", "s = 'B' AND n > 'a'", "n > 2", "n > '2'", "n < 2.5", "n >= 'x'",
+            "b > 1", "b > 'a'", "b >= x'01'", "b < x'01'", "b > NULL", "b <= 2", "b > ''", "c > 'ab'", "c >= 'AB'", "c < 'b'",
+            "c > 'AB' COLLATE binary", "c COLLATE binary > 'AB'", "c COLLATE nocase <= 'ab'", "c > 'b' COLLATE rtrim",
+            "r > 1", "r <= 2.5", "r > '1'", "r >= 10", "r < 0", "k = 1 AND i > 0", "k = 2 AND i >= 2 AND i < 3",
+            "k > 1 AND i > 0",
+            "k = 3 AND i < 6", "k = 1 AND i > 'a'", "i < 3 OR i > 5", "NOT i > 2", "i > 2 AND s > 'a'", "rowid > 3", "i > rowid",
+            "i BETWEEN 1 AND 3",
+        ]:
+            self.assert_like_sqlite(f"SELECT rowid FROM t WHERE {sql} ORDER BY rowid")
+
+    def test_join_ranges(self):
+        for sql in [
+            "SELECT t.rowid, u.rowid FROM t JOIN u ON u.i > t.i", "SELECT t.rowid, u.rowid FROM t JOIN u ON u.i <= t.i + 1",
+            "SELECT t.rowid, u.rowid FROM t JOIN u ON t.i < u.i AND u.i < 5",
+            "SELECT t.rowid, u.rowid FROM t LEFT JOIN u ON u.i >= t.k AND u.s > 'a'",
+            "SELECT t.rowid, u.rowid FROM t JOIN u ON u.s > t.s", "SELECT t.rowid, u.rowid FROM t, u WHERE u.i > t.n",
+            "SELECT t.rowid, u.rowid FROM t JOIN u ON u.i > t.b",
+        ]:
+            self.assert_like_sqlite(f"{sql} ORDER BY 1, 2")
+
+    def test_ranges_avoid_full_scans(self):
+        database = self.database()
+        scans = []
+        original = Table.scan
+
+        def counting(table, key=None):
+            scans.append((table.name, key))
+            return original(table, key)
+        with patch.object(Table, "scan", counting):
+            for sql in [
+                "SELECT * FROM t WHERE i > 3", "SELECT * FROM t WHERE 3 >= i AND i > 0", "SELECT * FROM t WHERE k = 2 AND i < 3",
+                "SELECT * FROM t WHERE s > 'a' AND s <= 'z'",
+            ]:
+                with self.subTest(sql=sql):
+                    scans.clear()
+                    database.execute(sql)
+                    self.assertTrue(scans and all(key is not None for _, key in scans))
+            for sql in [
+                "SELECT * FROM t WHERE r > 1", "SELECT * FROM t WHERE i > i + 1 OR i < 0",
+                "SELECT * FROM t WHERE c > 'a' COLLATE binary",
+            ]:
+                with self.subTest(sql=sql):
+                    scans.clear()
+                    database.execute(sql)
+                    self.assertEqual(scans, [("t", None)])
+
+
 class RowidLookupJoinTest(DatabaseTestCase):
     setup = [
         "CREATE TABLE t(a, r REAL, s TEXT COLLATE rtrim)",

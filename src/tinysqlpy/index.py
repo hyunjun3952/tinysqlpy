@@ -99,6 +99,18 @@ class IndexTree:
             if self.key(cell)[:len(target)] != target: return
             yield self.payload(cell)
 
+    def span(self, prefix: Record, low: tuple[Any, bool] | None, high: tuple[Any, bool] | None) -> Iterator[bytes]:
+        head = self.order.key(prefix)
+        start = self.order.key((*prefix, None if low is None else low[0]))
+        stop, closed = (None, False) if high is None else (self.order.key((*prefix, high[0])), high[1])
+        skip = low is None or not low[1]
+        for cell in self.walk(self.root, 0, set(), start):
+            key = self.key(cell)
+            if key[:len(head)] != head: return
+            if stop is not None and ((above := key[:len(stop)]) > stop or (above == stop and not closed)): return
+            if skip and key[:len(start)] == start: continue
+            yield self.payload(cell)
+
     def walk(self, number: int, depth: int, seen: set[int], low: Key | None) -> Iterator[bytes]:
         node = self.load(visit(number, seen), depth)
         start = 0 if low is None else bisect_left(node.cells, low, key=self.key)
