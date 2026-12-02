@@ -62,6 +62,9 @@ def only_before(node: Expr, limit: int) -> bool:
 def comparison_class(affinity: Affinity) -> Affinity: return Affinity.NUMERIC if affinity in NUMERIC_AFFINITIES else affinity
 
 
+def usable(affinity: Affinity, column: Affinity) -> bool: return affinity is Affinity.BLOB or affinity is comparison_class(column)
+
+
 def plan(condition: Expr | None, table: Table, offset: int) -> Lookup | RowidLookup | None:
     found: dict[int, tuple[Expr, Affinity, str]] = {}
     bounds: dict[int, list[tuple[T, Expr, Affinity, str]]] = {}
@@ -72,7 +75,7 @@ def plan(condition: Expr | None, table: Table, offset: int) -> Lookup | RowidLoo
             if node.op is T.EQ and table.is_rowid(column.index - offset): return RowidLookup(other)
             if table.is_rowid(column.index - offset): continue
             affinity, collation = comparison_rules(column, other)
-            if affinity is not comparison_class(column.affinity): continue
+            if not usable(affinity, column.affinity): continue
             position = column.index - offset - 1
             if node.op is T.EQ: found.setdefault(position, (other, affinity, collation)); continue
             if not isinstance(node.op, T): continue
@@ -89,7 +92,7 @@ def plan(condition: Expr | None, table: Table, offset: int) -> Lookup | RowidLoo
         if len(keys) < len(index.positions) and not order.descending[len(keys)]:
             position, collation = index.positions[len(keys)], order.collations[len(keys)]
             for op, other, affinity, rule in bounds.get(position, []):
-                if rule != collation or comparison_class(table.affinities[position]) is not affinity: continue
+                if rule != collation or not usable(affinity, table.affinities[position]): continue
                 if RANGES[op][0] and lookup.low is None: lookup.low = other, affinity, RANGES[op][1]
                 if not RANGES[op][0] and lookup.high is None: lookup.high = other, affinity, RANGES[op][1]
         if not keys and lookup.low is None and lookup.high is None: continue

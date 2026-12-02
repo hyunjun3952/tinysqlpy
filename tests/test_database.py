@@ -289,7 +289,9 @@ class IndexLookupTest(DatabaseTestCase):
             "SELECT t.rowid, u.rowid FROM t JOIN u ON u.b = t.b", "SELECT t.rowid, u.rowid FROM t JOIN u ON u.i = t.n",
             "SELECT t.rowid, u.rowid FROM t, u WHERE u.i = t.i", "SELECT t.rowid, u.rowid FROM t JOIN u ON u.i = 2",
             "SELECT t.rowid, u.rowid FROM t LEFT JOIN u ON u.i = t.i AND u.s = 'B'",
-            "SELECT t.rowid, u.rowid FROM t JOIN u ON u.i = u.b",
+            "SELECT t.rowid, u.rowid FROM t JOIN u ON u.i = u.b", "SELECT t.rowid, u.rowid FROM t JOIN u ON u.s = t.b",
+            "SELECT t.rowid, u.rowid FROM t JOIN u ON u.s = t.c", "SELECT t.rowid, u.rowid FROM t JOIN u ON u.b = t.s",
+            "SELECT t.rowid, u.rowid FROM t JOIN u ON u.s > t.s", "SELECT t.rowid, u.rowid FROM t JOIN u ON u.b <= t.b",
         ]:
             self.assert_like_sqlite(f"{sql} ORDER BY 1, 2")
 
@@ -308,6 +310,13 @@ class IndexLookupTest(DatabaseTestCase):
             scans.clear()
             database.execute("SELECT * FROM t JOIN u ON u.i = t.i")
             self.assertEqual(sum(name == "u" and key is None for name, key in scans), 0)
+            for sql in [
+                "SELECT * FROM t JOIN u ON u.s = t.s", "SELECT * FROM t JOIN u ON u.b = t.b",
+                "SELECT * FROM t JOIN u ON u.s > t.s",
+            ]:
+                scans.clear()
+                database.execute(sql)
+                with self.subTest(sql=sql): self.assertEqual(sum(name == "u" and key is None for name, key in scans), 0)
             scans.clear()
             database.execute("SELECT * FROM t WHERE i + 0 = 3")
             self.assertEqual(scans, [("t", None)])
