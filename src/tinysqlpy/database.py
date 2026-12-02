@@ -134,8 +134,10 @@ def rowid_error(table: Table) -> SQLError:
     return unique_error(table, "rowid" if table.rowid_column is None else table.columns[table.rowid_column].name)
 
 
-def bind_optional(node: Expr | None, table: Scope | Table | None, aliases: dict[str, Expr] | None = None) -> Expr | None:
-    return None if node is None else bind(node, table, aliases)
+def bind_optional(
+    node: Expr | None, table: Scope | Table | None, aliases: dict[str, Expr] | None = None, aggregated: bool = False
+) -> Expr | None:
+    return None if node is None else bind(node, table, aliases, aggregated=aggregated)
 
 
 def predicate(where: Expr | None) -> Callable[[Record], bool]:
@@ -522,8 +524,11 @@ class Database:
                 case ResultColumn(expr, alias):
                     results.append(bound := bind(expr, scope, calls=True))
                     if alias is not None: aliases.setdefault(fold(alias), bound)
-        ons = [bind_optional(join.on, scope) for join in statement.joins]
-        where = bind_optional(statement.where, scope, aliases)
+        sorted_by = [term.expr for term in statement.order_by]
+        for expr in sorted_by: require_shallow(expr)
+        aggregated = any(map(find_call, [*results, *sorted_by]))
+        ons = [bind_optional(join.on, scope, aggregated=aggregated) for join in statement.joins]
+        where = bind_optional(statement.where, scope, aliases, aggregated)
         keys = [bind_order(expr, number, scope, results, aliases, "GROUP") for number, expr in enumerate(statement.group_by, 1)]
         if any(map(find_call, keys)): raise SQLError("aggregate functions are not allowed in the GROUP BY clause")
         order = [

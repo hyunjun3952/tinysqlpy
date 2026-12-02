@@ -9,13 +9,13 @@ import stat
 import sys
 import tempfile
 import unittest
-from typing import override
+from typing import Any, override
 from unittest.mock import patch
 
 from tinysqlpy.binder import children
 from tinysqlpy.database import Database
 from tinysqlpy.errors import SQLError
-from tinysqlpy.nodes import Literal, Row
+from tinysqlpy.nodes import Literal, Star
 from tinysqlpy.pager import JOURNAL_MAGIC
 from tinysqlpy.table import Table
 
@@ -176,6 +176,10 @@ class AggregateTest(DatabaseTestCase):
             "SELECT a FROM t GROUP BY 0", "SELECT a FROM t GROUP BY 2", "SELECT count(*) AS n FROM t GROUP BY n",
             "SELECT count(*) FROM t GROUP BY 1", "SELECT g FROM t GROUP BY x", "SELECT a FROM t LIMIT count(*)",
             "INSERT INTO t(a) VALUES (count(*))", "UPDATE t SET a = sum(a)", "DELETE FROM t WHERE count(*)",
+            "SELECT count(*) FROM t WHERE count(*) > 1", "SELECT sum(a) FROM t WHERE sum(a) > 1",
+            "SELECT 1 FROM t WHERE max(a) > 1", "SELECT count(*) AS n FROM t WHERE n > 1",
+            "SELECT count(*) FROM t JOIN t AS u ON count(*)",
+            "SELECT a FROM t JOIN t AS u ON count(*) ORDER BY max(a)", "SELECT a FROM t WHERE count(*) ORDER BY 1",
         ]:
             self.assert_like_sqlite(sql)
 
@@ -183,7 +187,7 @@ class AggregateTest(DatabaseTestCase):
         for body in ["CHECK (count(*) > 1)", "DEFAULT (sum(1))", "AS (max(1))"]:
             with self.subTest(body=body), self.assertRaisesRegex(SQLError, r"misuse of aggregate function \w+\(\)"):
                 self.database().execute(f"CREATE TABLE u(x, a {body})")
-        with self.assertRaisesRegex(SQLError, r"misuse of aggregate function count\(\)"):
+        with self.assertRaisesRegex(SQLError, r"misuse of aggregate: count\(\)"):
             self.database().execute("SELECT count(*) AS n FROM t WHERE n > 1")
 
     def test_integer_overflow(self):
@@ -211,6 +215,21 @@ class BareColumnTest(DatabaseTestCase):
             "SELECT max(a), b FROM t GROUP BY g ORDER BY max(a) DESC",
         ]:
             self.assert_like_sqlite(sql)
+
+
+class RowValueTest(DatabaseTestCase):
+    def test_misused(self):
+        for sql in [
+            "SELECT (1, 2)", "SELECT (1, 2) + 1", "SELECT abs((1, 2))", "SELECT (1, 2) = 1", "SELECT 1 = (1, 2)",
+            "SELECT (1, 2) BETWEEN 1 AND 2", "SELECT 1 IN ((1, 2))", "SELECT (1, 2) = (1, 2, 3)", "SELECT -(1, 2)",
+            "SELECT (1, 2) COLLATE nocase", "SELECT CAST((1, 2) AS INT)", "SELECT (1, 2) AND 1", "SELECT (1, 2) LIKE 'a'",
+            "SELECT CASE WHEN (1, 2) THEN 1 END", "SELECT 1 FROM t WHERE (1, 2)", "SELECT 1 FROM t ORDER BY (1, 2)",
+        ]:
+            self.assert_like_sqlite(sql)
+
+    def test_unsupported(self):
+        for sql in ["SELECT (1, 2) = (1, 2)", "SELECT (1, 2) < (2, 3)", "SELECT (1, 2) IS (1, 2)", "SELECT (1, 2) IN ((1, 2))"]:
+            self.assert_error(sql, "unsupported expression: Row")
 
 
 class FunctionTest(DatabaseTestCase):
@@ -1274,7 +1293,8 @@ class CreateTableTest(DatabaseTestCase):
 
     def test_unknown_nodes_have_no_silent_children(self):
         self.assertEqual(children(Literal(1)), ())
-        with self.assertRaisesRegex(SQLError, "unsupported expression: Row"): children(Row(()))
+        unknown: Any = Star()
+        with self.assertRaisesRegex(SQLError, "unsupported expression: Star"): children(unknown)
 
     def test_depth_limit(self):
         chain, collations = "+1" * 250, " COLLATE nocase" * 250

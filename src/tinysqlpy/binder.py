@@ -2,7 +2,7 @@ from dataclasses import dataclass, replace
 
 from .aggregates import check_call, is_aggregate, misuse
 from .errors import SQLError
-from .evaluator import evaluate, find_collation, fold
+from .evaluator import COMPARISONS, evaluate, find_collation, fold
 from .keywords import Keyword as K
 from .nodes import (
     Affinity,
@@ -19,15 +19,20 @@ from .nodes import (
     Like,
     Literal,
     Param,
+    Row,
     Unary,
 )
 from .table import ROWID, ROWID_NAMES, Table
 from .tokens import QuoteKind
+from .tokens import TokenKind as T
 
 MAX_EXPR_DEPTH = 250
 
 
 def unsupported(node: Expr) -> SQLError: return SQLError(f"unsupported expression: {type(node).__name__}")
+
+
+def comparable(op: K | T) -> bool: return op is K.IS or op in COMPARISONS
 
 
 @dataclass
@@ -100,6 +105,7 @@ def children(node: Expr) -> tuple[Expr, ...]:
         case Like(_, operand, pattern, escape): return (operand, pattern) if escape is None else (operand, pattern, escape)
         case Call(_, args): return args
         case Cast(operand): return (operand,)
+        case Row(items): return items
         case Case(base, whens, other):
             parts = [part for pair in whens for part in pair]
             return (*filter(None, (base,)), *parts, *filter(None, (other,)))
@@ -150,11 +156,13 @@ def require_shallow(node: Expr) -> None:
     raise SQLError("expression tree is too large")
 
 
-def bind(node: Expr, scope: Scope | Table | None, aliases: dict[str, Expr] | None = None, calls: bool = False) -> Expr:
+def bind(
+    node: Expr, scope: Scope | Table | None, aliases: dict[str, Expr] | None = None, calls: bool = False, aggregated: bool = False
+) -> Expr:
     if isinstance(node, Literal): return node
     require_shallow(node)
     bound = bind_tree(node, Scope(scope) if isinstance(scope, Table) else scope, aliases or {})
-    if not calls and (call := find_call(bound)): raise misuse(call)
+    if not calls and (call := find_call(bound)): raise misuse(call, aggregated)
     return bound
 
 
@@ -189,6 +197,11 @@ def bind_tree(node: Expr, scope: Scope | None, aliases: dict[str, Expr]) -> Expr
         case Literal(): return node
         case Column(): return resolve(node, scope, aliases)
         case Unary(op, operand): return Unary(op, child(operand))
+        case Binary(op, Row(left_items) as left, Row(right_items)) if comparable(op) and len(left_items) == len(right_items):
+            raise unsupported(left)
+        case In(Row(items) as operand, rows) if all(isinstance(row, Row) and len(row.items) == len(items) for row in rows):
+            raise unsupported(operand)
+        case Row(): raise SQLError("row value misused")
         case Binary(K.IS, left, right) if (word := truth_name(right, scope)) and word not in aliases:
             return Binary(K.IS, Unary(K.NOT, Unary(K.NOT, child(left))), Literal(int(word == "true")))
         case Binary(op, left, right): return Binary(op, child(left), child(right))

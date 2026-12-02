@@ -8,7 +8,8 @@ from .values import MAX_INT, MIN_INT, Record, Value
 AGGREGATES = {"count", "sum", "total", "avg", "min", "max"}
 
 
-def misuse(call: Call) -> SQLError: return SQLError(f"misuse of aggregate function {call.name}()")
+def misuse(call: Call, aggregated: bool = False) -> SQLError:
+    return SQLError(f"misuse of aggregate: {call.name}()" if aggregated else f"misuse of aggregate function {call.name}()")
 
 
 def is_aggregate(call: Call) -> bool:
