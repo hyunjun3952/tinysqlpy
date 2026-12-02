@@ -11,10 +11,13 @@ from tinysqlpy.nodes import (
     Column,
     ColumnDef,
     Commit,
+    CreateIndex,
     CreateTable,
     Delete,
+    DropIndex,
     DropTable,
     ForeignKey,
+    IndexColumn,
     Insert,
     Join,
     Literal,
@@ -96,7 +99,7 @@ class DropTableTest(ParserTestCase):
 
     def test_errors(self):
         for sql, near in [
-            ("DROP t", "t"), ("DROP INDEX i", "INDEX"), ("DROP TABLE select", "select"), ("DROP TABLE t x", "x"),
+            ("DROP t", "t"), ("DROP TABLE select", "select"), ("DROP TABLE t x", "x"),
             ("DROP TABLE IF t", "t"), ("DROP TABLE IF NOT EXISTS t", "NOT"),
         ]:
             self.assert_error(sql, f'near "{near}": syntax error')
@@ -359,7 +362,7 @@ class ErrorTest(ParserTestCase):
 
     def test_syntax_errors(self):
         for sql, near in [
-            ("ALTER TABLE t", "ALTER"), ("CREATE INDEX i", "INDEX"), ("CREATE TABLE select(a)", "select"),
+            ("ALTER TABLE t", "ALTER"), ("CREATE TABLE select(a)", "select"),
             ("CREATE TABLE t()", ")"), ("CREATE TABLE t(a,)", ")"), ("CREATE TABLE t(a NOT 1)", "1"),
             ("CREATE TABLE t(a PRIMARY)", ")"), ("CREATE TABLE t(a INT(x))", "x"), ("CREATE TABLE t(a (1))", "("),
             ("CREATE TABLE t(a DEFAULT ?)", "?"), ("CREATE TABLE t(a DEFAULT -x)", "x"),
@@ -402,3 +405,30 @@ class JoinTest(ParserTestCase):
         for sql in ["SELECT * FROM a LEFT b", "SELECT * FROM a INNER", "SELECT * FROM a JOIN"]:
             with self.subTest(sql=sql):
                 self.assertRaises(SQLError, parse_stmt, sql)
+
+
+class IndexTest(ParserTestCase):
+    def test_create_index(self):
+        a, b = IndexColumn("a"), IndexColumn("b", "nocase", True)
+        for sql, expected in [
+            ("CREATE INDEX i ON t(a)", CreateIndex("i", "t", (a,))),
+            ("create unique index i on t (a);", CreateIndex("i", "t", (a,), True)),
+            ("CREATE INDEX IF NOT EXISTS i ON t(a, b COLLATE nocase DESC)", CreateIndex("i", "t", (a, b), False, True)),
+            ("CREATE INDEX i ON t(a ASC)", CreateIndex("i", "t", (a,))),
+        ]:
+            with self.subTest(sql=sql):
+                self.assertEqual(parse_stmt(sql), expected)
+
+    def test_drop_index(self):
+        for sql, expected in [("DROP INDEX i", DropIndex("i")), ("drop index if exists i;", DropIndex("i", True))]:
+            with self.subTest(sql=sql):
+                self.assertEqual(parse_stmt(sql), expected)
+
+    def test_errors(self):
+        for sql, near in [
+            ("CREATE INDEX i ON t()", ")"), ("CREATE INDEX i t(a)", "t"), ("CREATE INDEX i ON t(a b)", "b"),
+            ("CREATE INDEX i ON t(a) WHERE a", "WHERE"), ("DROP INDEX i j", "j"), ("CREATE UNIQUE TABLE t(a)", "TABLE"),
+        ]:
+            self.assert_error(sql, f'near "{near}": syntax error')
+        for sql in ["CREATE INDEX", "CREATE INDEX i ON", "CREATE INDEX i ON t(", "DROP INDEX", "DROP INDEX IF"]:
+            self.assert_error(sql, "incomplete input")
