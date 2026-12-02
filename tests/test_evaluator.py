@@ -2,8 +2,11 @@ import unittest
 from unittest.mock import patch
 
 from tinysqlpy.errors import SQLError
-from tinysqlpy.evaluator import evaluate, explicit_collation, sort_key
+from tinysqlpy.evaluator import compile_expr, evaluate, explicit_collation, sort_key
+from tinysqlpy.keywords import Keyword as K
+from tinysqlpy.nodes import Affinity, Binary, BoundColumn, Collate, Literal
 from tinysqlpy.parser import parse_expr
+from tinysqlpy.tokens import TokenKind as T
 
 
 class EvaluatorTestCase(unittest.TestCase):
@@ -182,6 +185,40 @@ class CollationTest(EvaluatorTestCase):
 
     def test_unknown_collation(self):
         self.assert_error("'a' = 'a' COLLATE nope", "no such collation sequence: nope")
+
+
+class CompileTest(EvaluatorTestCase):
+    def test_same_as_evaluate(self):
+        for sql in [
+            "1 + 2 * 3", "7 / 2.0", "'a' = 'A' COLLATE nocase", "NULL IS NULL", "1 AND NULL", "0 OR NULL", "-'3' + 1", "~5",
+            "'a' || 'b'", "2 IN (1, 2)", "1 BETWEEN 0 AND 2", "'abc' LIKE 'a%'", "'a' COLLATE nocase", "5 % 3", "1 IS NOT 2",
+        ]:
+            with self.subTest(sql=sql):
+                node = parse_expr(sql)
+                value, expected = compile_expr(node)(()), evaluate(node)
+                self.assertEqual((type(value), value), (type(expected), expected))
+
+    def test_columns(self):
+        for node, row, expected in [
+            (Binary(T.PLUS, BoundColumn(1, Affinity.INTEGER), Literal(1)), (0, 4), 5),
+            (Binary(T.EQ, BoundColumn(1, Affinity.TEXT), Literal(5)), (0, "5"), 1),
+            (Binary(T.LT, BoundColumn(2, Affinity.BLOB, "nocase"), BoundColumn(1, Affinity.BLOB, "nocase")), (0, "B", "a"), 1),
+            (Collate(BoundColumn(1, Affinity.BLOB), "nocase"), (0, None), None),
+        ]:
+            with self.subTest(node=node): self.assertEqual(compile_expr(node)(row), expected)
+
+    def test_errors_wait_for_a_row(self):
+        for node, message in [
+            (Literal(K.CURRENT_DATE), "unsupported expression"),
+            (parse_expr("'a' = 'a' COLLATE nope"), "no such collation sequence: nope"),
+            (parse_expr("'{}' -> 'a'"), "unsupported operator"),
+        ]:
+            with self.subTest(node=node):
+                run = compile_expr(node)
+                with self.assertRaisesRegex(SQLError, message): run(())
+
+    def test_too_deep(self):
+        with self.assertRaisesRegex(SQLError, "expression tree is too large"): compile_expr(parse_expr("1" + "+1" * 100_000))
 
 
 class UnsupportedTest(EvaluatorTestCase):

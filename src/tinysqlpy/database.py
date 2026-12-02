@@ -14,6 +14,7 @@ from .evaluator import (
     apply_affinity,
     collate,
     comparison_collation,
+    compile_expr,
     evaluate,
     find_collation,
     fold,
@@ -106,9 +107,7 @@ def new_rowid(expr: Expr | None, last: int | None, existing: Container[int], add
     raise SQLError("database or disk is full")
 
 
-def build_row(table: Table, rowid: int, old: Record, changes: dict[int, Expr]) -> tuple[int, Record]:
-    row = (rowid, *old)
-    new = {position: evaluate(expr, row) for position, expr in changes.items()}
+def build_row(table: Table, rowid: int, old: Record, new: dict[int, Value]) -> tuple[int, Record]:
     if ROWID in new: rowid = require_integer(new[ROWID])
     values = [apply_affinity(new[position], table.affinities[position]) if position in new else value
               for position, value in enumerate(old)]
@@ -139,7 +138,10 @@ def bind_optional(node: Expr | None, table: Scope | Table | None, aliases: dict[
     return None if node is None else bind(node, table, aliases)
 
 
-def matches(where: Expr | None, row: Record) -> bool: return where is None or truth(evaluate(where, row)) is True
+def predicate(where: Expr | None) -> Callable[[Record], bool]:
+    if where is None: return lambda row: True
+    run = compile_expr(where)
+    return lambda row: truth(run(row)) is True
 
 
 def integer_literal(node: Expr) -> int | None:
@@ -197,9 +199,10 @@ def join_rows(rows: list[Record], table: Table, offset: int, on: Expr | None, le
     inner: list[Record] = [] if lookup else [(rowid, *values) for rowid, values in table.scan()]
     padding = (None,) * (len(table.columns) + 1)
     joined: list[Record] = []
+    accepts = predicate(on)
     for row in rows:
         others = [(rowid, *values) for rowid, values in lookup.rows(table, row)] if lookup else inner
-        found = [pair for other in others if matches(on, pair := (*row, *other))]
+        found = [pair for other in others if accepts(pair := (*row, *other))]
         joined.extend(found or ([(*row, *padding)] if left else []))
     return joined
 
@@ -207,9 +210,10 @@ def join_rows(rows: list[Record], table: Table, offset: int, on: Expr | None, le
 def sort_rows(rows: list[Record], term: OrderTerm, expr: Expr) -> None:
     collation = comparison_collation(expr, Literal(None))
     nulls_high = term.nulls_first is not None and term.nulls_first == term.descending
+    run = compile_expr(expr)
 
     def key(row: Record) -> tuple[bool, Any]:
-        value = evaluate(expr, row)
+        value = run(row)
         return (value is None) == nulls_high, sort_key(collate(value, collation))
     rows.sort(key=key, reverse=term.descending)
 
@@ -462,7 +466,8 @@ class Database:
             for exprs in bound_rows:
                 given = assign(positions, exprs)
                 rowid = new_rowid(given.pop(ROWID, None), last, table, rows)
-                _, values = build_row(table, rowid, table.defaults, given)
+                new = {position: evaluate(expr) for position, expr in given.items()}
+                _, values = build_row(table, rowid, table.defaults, new)
                 if rowid in table or rowid in rows: raise rowid_error(table)
                 for index in table.indexes: index.add(rowid, values)
                 rows[rowid] = values; last = rowid if last is None else max(last, rowid)
@@ -475,13 +480,16 @@ class Database:
             for name, expr in statement.assignments
         }
         where = bind_optional(statement.where, table)
+        runs = {position: compile_expr(expr) for position, expr in changes.items()}
+        accepts = predicate(where)
         rows = dict(table.scan(None if ROWID in changes else rowid_key(where, table)))
-        matched = {rowid: values for rowid, values in rows.items() if matches(where, (rowid, *values))}
+        matched = {rowid: values for rowid, values in rows.items() if accepts((rowid, *values))}
         rowids = set(rows)
         updated: dict[int, Record] = {}
         with staged(table.indexes):
             for rowid, old in matched.items():
-                new_id, values = build_row(table, rowid, old, changes)
+                row = (rowid, *old)
+                new_id, values = build_row(table, rowid, old, {position: run(row) for position, run in runs.items()})
                 rowids.remove(rowid)
                 if new_id in rowids: raise rowid_error(table)
                 rowids.add(new_id); updated[new_id] = values
@@ -491,8 +499,8 @@ class Database:
     def delete(self, statement: Delete) -> None:
         table = self.writable(statement.table)
         where = bind_optional(statement.where, table)
-        rows = table.scan(rowid_key(where, table))
-        matched = {rowid: values for rowid, values in rows if matches(where, (rowid, *values))}
+        rows, accepts = table.scan(rowid_key(where, table)), predicate(where)
+        matched = {rowid: values for rowid, values in rows if accepts((rowid, *values))}
         with staged(table.indexes):
             table.delete(matched)
             for index in table.indexes: index.remove(matched.items())
@@ -532,7 +540,9 @@ class Database:
             source = [(rowid, *values) for rowid, values in found]
         for join, on, inner in zip(statement.joins, ons, scope.sources[1:], strict=True):
             source = join_rows(source, inner.table, inner.offset, on, join.left)
-        rows: list[Record] = [row for row in source if matches(where, row)]
+        accepts = predicate(where)
+        rows: list[Record] = [row for row in source if accepts(row)]
         if calls or keys: rows = aggregate_rows(group_rows(rows, keys), calls, width)
         for term, expr in reversed(order): sort_rows(rows, term, expr)
-        return [tuple(evaluate(result, row) for result in results) for row in limit_rows(rows, limit, offset)]
+        runs = [compile_expr(result) for result in results]
+        return [tuple(run(row) for run in runs) for row in limit_rows(rows, limit, offset)]

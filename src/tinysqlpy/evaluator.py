@@ -259,3 +259,43 @@ def walk(node: Expr, row: Record) -> Value:
 def evaluate(node: Expr, row: Record = ()) -> Value:
     try: return walk(node, row)
     except RecursionError: raise SQLError("expression tree is too large") from None
+
+
+def raiser(error: SQLError) -> Callable[[Record], Value]:
+    def fail(row: Record) -> Value: raise error
+    return fail
+
+
+def constant(value: Value) -> Callable[[Record], Value]: return lambda row: value
+
+
+def build(node: Expr) -> Callable[[Record], Value]:
+    try: return make(node)
+    except SQLError as error: return raiser(error)
+
+
+def make(node: Expr) -> Callable[[Record], Value]:
+    match node:
+        case BoundColumn(index): return operator.itemgetter(index)
+        case Literal(value) if not isinstance(value, K): return constant(value)
+        case Collate(operand): return build(operand)
+        case Unary(op, operand):
+            run = build(operand)
+            return lambda row: unary(op, run(row))
+        case Binary(op, left, right) if op is K.IS or op in COMPARISONS:
+            rules, run_left, run_right = binary_rules(node), build(left), build(right)
+            return lambda row: compare(op, run_left(row), run_right(row), rules)
+        case Binary(op, left, right):
+            run_left, run_right = build(left), build(right)
+            return lambda row: binary(op, run_left(row), run_right(row))
+        case _: return lambda row: walk(node, row)
+
+
+def compile_expr(node: Expr) -> Callable[[Record], Value]:
+    try: run = build(node)
+    except RecursionError: raise SQLError("expression tree is too large") from None
+
+    def evaluate_row(row: Record) -> Value:
+        try: return run(row)
+        except RecursionError: raise SQLError("expression tree is too large") from None
+    return evaluate_row
