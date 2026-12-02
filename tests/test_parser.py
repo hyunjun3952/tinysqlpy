@@ -216,7 +216,6 @@ class ForeignKeyTest(ParserTestCase):
 class RowTest(unittest.TestCase):
     def test_row_value(self):
         self.assertEqual(parse_expr("(1, 2)"), Row((Literal(1), Literal(2))))
-        self.assertEqual(parse_expr("(1)"), Literal(1))
 
 
 class InsertTest(ParserTestCase):

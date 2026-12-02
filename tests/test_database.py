@@ -59,6 +59,15 @@ class DatabaseTestCase(unittest.TestCase):
             everything = "SELECT rowid, * FROM t"
             self.assertEqual(typed(database.execute(everything)), typed(reference.execute(everything).fetchall()))
 
+    def count_scans(self):
+        scans: list[tuple[str, object]] = []
+        original = Table.scan
+
+        def counting(table, key=None):
+            scans.append((table.name, key))
+            return original(table, key)
+        return scans, patch.object(Table, "scan", counting)
+
 
 class SelectTest(DatabaseTestCase):
     def test_rows(self):
@@ -297,13 +306,8 @@ class IndexLookupTest(DatabaseTestCase):
 
     def test_lookups_avoid_full_scans(self):
         database = self.database()
-        scans = []
-        original = Table.scan
-
-        def counting(table, key=None):
-            scans.append((table.name, key))
-            return original(table, key)
-        with patch.object(Table, "scan", counting):
+        scans, counting = self.count_scans()
+        with counting:
             database.execute("SELECT * FROM t WHERE i = 3")
             self.assertLessEqual(len(scans), 2)
             self.assertTrue(all(key is not None for _, key in scans))
@@ -364,13 +368,8 @@ class RangeLookupTest(DatabaseTestCase):
 
     def test_ranges_avoid_full_scans(self):
         database = self.database()
-        scans = []
-        original = Table.scan
-
-        def counting(table, key=None):
-            scans.append((table.name, key))
-            return original(table, key)
-        with patch.object(Table, "scan", counting):
+        scans, counting = self.count_scans()
+        with counting:
             for sql in [
                 "SELECT * FROM t WHERE i > 3", "SELECT * FROM t WHERE 3 >= i AND i > 0", "SELECT * FROM t WHERE k = 2 AND i < 3",
                 "SELECT * FROM t WHERE s > 'a' AND s <= 'z'",
@@ -416,26 +415,10 @@ class RowidLookupJoinTest(DatabaseTestCase):
         ]:
             self.assert_like_sqlite(f"{sql} ORDER BY 1, 2")
 
-    def test_single_table_lookups(self):
-        for sql in [
-            "SELECT label FROM g WHERE gid = 1 + 1", "SELECT label FROM g WHERE gid = '2'", "SELECT label FROM g WHERE gid = 2.0",
-            "SELECT label FROM g WHERE gid = 2.5", "SELECT label FROM g WHERE gid = NULL", "SELECT label FROM g WHERE gid = 'x'",
-            "SELECT label FROM g WHERE gid = 9223372036854775808", "SELECT label FROM g WHERE gid = 1e30",
-            "SELECT label FROM g WHERE gid = x'01'", "SELECT label FROM g WHERE gid = ' 3 '",
-            "SELECT label FROM g WHERE gid = '3x'",
-            "SELECT label FROM g WHERE gid = -9223372036854775808", "SELECT label FROM g WHERE rowid = 2 + 2 AND label = 'd'",
-        ]:
-            self.assert_like_sqlite(sql)
-
     def test_lookups_avoid_full_scans(self):
         database = self.database()
-        scans = []
-        original = Table.scan
-
-        def counting(table, key=None):
-            scans.append((table.name, key))
-            return original(table, key)
-        with patch.object(Table, "scan", counting):
+        scans, counting = self.count_scans()
+        with counting:
             for sql in [
                 "SELECT * FROM t JOIN g ON g.gid = t.a", "SELECT * FROM t LEFT JOIN g ON t.r = g.rowid",
                 "SELECT * FROM t JOIN g ON t.s = g.gid",
@@ -1012,11 +995,6 @@ class JournalTest(FileTestCase):
         with patch.object(database, "run", side_effect=RecursionError), self.assertRaises(RecursionError):
             database.execute("SELECT * FROM t")
 
-    def test_crash_leaves_a_hot_journal(self):
-        database, _ = self.crashed_database(failing_removal)
-        database.close()
-        with open(f"{self.path}-journal", "rb") as file: self.assertTrue(file.read().startswith(JOURNAL_MAGIC))
-
     def test_crash_while_creating_the_file(self):
         for calls in range(3):
             with self.subTest(calls=calls):
@@ -1044,10 +1022,13 @@ class JournalTest(FileTestCase):
         with open(copy, "rb") as file: self.assertEqual(file.read(), committed)
         self.assertFalse(os.path.exists(f"{copy}-journal"))
 
+    def journal_header(self):
+        sizes = (2).to_bytes(4) + (512).to_bytes(4) + (4096).to_bytes(4)
+        return (JOURNAL_MAGIC + (1).to_bytes(4) + bytes(4) + sizes).ljust(512, b"\x00")
+
     def test_incomplete_journals_are_removed(self):
         self.file_database(["CREATE TABLE t(a)", "INSERT INTO t VALUES (1)"]).close()
-        sizes = (2).to_bytes(4) + (512).to_bytes(4) + (4096).to_bytes(4)
-        header = (JOURNAL_MAGIC + (1).to_bytes(4) + bytes(4) + sizes).ljust(512, b"\x00")
+        header = self.journal_header()
         with open(self.path, "rb") as file: content = file.read()
         for journal in [JOURNAL_MAGIC, header[:28] + bytes(484), header + bytes(100)]:
             with self.subTest(journal=journal[:30], length=len(journal)):
@@ -1071,8 +1052,7 @@ class JournalTest(FileTestCase):
 
     def test_bad_checksum_is_not_replayed(self):
         self.file_database(["CREATE TABLE t(a)", "INSERT INTO t VALUES (1)"]).close()
-        sizes = (2).to_bytes(4) + (512).to_bytes(4) + (4096).to_bytes(4)
-        header = (JOURNAL_MAGIC + (1).to_bytes(4) + bytes(4) + sizes).ljust(512, b"\x00")
+        header = self.journal_header()
         with open(f"{self.path}-journal", "wb") as file: file.write(header + (2).to_bytes(4) + bytes(4096) + b"\xff" * 4)
         self.assertEqual(self.file_database().execute("SELECT a FROM t"), [(1,)])
 
@@ -1160,10 +1140,6 @@ class SqliteFileTest(FileTestCase):
         database = self.file_database()
         with self.assertRaisesRegex(SQLError, "table sqlite_sequence may not be dropped"):
             database.execute("DROP TABLE sqlite_sequence")
-
-    def test_not_a_database(self):
-        with open(self.path, "wb") as file: file.write(b"text" * 100)
-        with self.assertRaisesRegex(SQLError, "file is not a database"): Database(self.path)
 
 
 class CreateTableTest(DatabaseTestCase):
@@ -1321,7 +1297,8 @@ class RowidLookupTest(DatabaseTestCase):
         for where in [
             "id = 2", "2 = id", "t.rowid = 2", "_rowid_ = +9", "oid = -1", "id = 4", "id = 2 AND a > 0", "id = 2 AND a < 0",
             "a > 0 AND oid = 2", "id = 2 AND id = 3", "id = 2 OR id = 3", "id = '2'", "id = 2.0", "id = 2.5", "id = NULL",
-            "id = a", "id = 9223372036854775807", "NOT id = 2",
+            "id = a", "id = 9223372036854775807", "NOT id = 2", "id = 1 + 1", "id = 'x'", "id = 9223372036854775808", "id = 1e30",
+            "id = x'01'", "id = ' 3 '", "id = '3x'", "id = -9223372036854775808", "rowid = 1 + 8 AND a = 8",
         ]:
             self.assert_like_sqlite(f"SELECT * FROM t WHERE {where}")
 

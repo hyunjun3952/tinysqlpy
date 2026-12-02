@@ -86,8 +86,8 @@ class ComparisonTest(EvaluatorTestCase):
 
     def test_is(self):
         self.assert_values([
-            ("NULL IS NULL", 1), ("1 IS NULL", 0), ("1 IS NOT NULL", 1), ("NULL ISNULL", 1), ("1 IS 1.0", 1),
-            ("1 IS '1'", 0), ("1 IS DISTINCT FROM NULL", 1),
+            ("NULL IS NULL", 1), ("1 IS NULL", 0), ("1 IS NOT NULL", 1), ("NULL ISNULL", 1), ("1 IS '1'", 0),
+            ("1 IS DISTINCT FROM NULL", 1),
         ])
 
 

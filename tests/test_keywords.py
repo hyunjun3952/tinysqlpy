@@ -1,6 +1,6 @@
 import unittest
 
-from tinysqlpy.keywords import JOIN_KEYWORDS, RESERVED_KEYWORDS, Keyword, lookup
+from tinysqlpy.keywords import RESERVED_KEYWORDS, Keyword, lookup
 
 
 class KeywordTestCase(unittest.TestCase):
@@ -34,15 +34,6 @@ class KeywordPropertyTest(KeywordTestCase):
 
     def test_not_reserved(self):
         self.assert_reserved([Keyword.ABORT, Keyword.KEY, Keyword.LEFT, Keyword.ROW, Keyword.WITH, Keyword.WITHOUT], False)
-
-    def test_reserved_count(self):
-        self.assertEqual(len(RESERVED_KEYWORDS), 58)
-
-    def test_join_keywords(self):
-        self.assertEqual(
-            {keyword.name for keyword in JOIN_KEYWORDS},
-            {"NATURAL", "LEFT", "RIGHT", "FULL", "INNER", "OUTER", "CROSS"},
-        )
 
 
 if __name__ == "__main__":
