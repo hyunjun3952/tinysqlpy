@@ -24,5 +24,4 @@
 - Run the touched test file, then all of `pytest`.
 - Run `ruff check` and `pyrefly check`.
 - Tick the `TODO.md` item the change finishes.
-- Commit and push once every check passes.
-- Commit unrelated changes separately.
+- Commit and push as `CLAUDE.md` says.
