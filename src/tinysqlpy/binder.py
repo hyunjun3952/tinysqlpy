@@ -1,7 +1,8 @@
+from .aggregates import check_call, misuse
 from .errors import SQLError
 from .evaluator import evaluate, find_collation, fold
 from .keywords import Keyword as K
-from .nodes import Between, Binary, BoundColumn, Collate, Column, Expr, In, Like, Literal, Param, Unary
+from .nodes import Affinity, Between, Binary, BoundColumn, Call, Collate, Column, Expr, In, Like, Literal, Param, Unary
 from .table import ROWID, ROWID_NAMES, Table
 from .tokens import QuoteKind
 
@@ -37,8 +38,14 @@ def children(node: Expr) -> tuple[Expr, ...]:
         case Between(operand, low, high): return (operand, low, high)
         case In(operand, items): return (operand, *items)
         case Like(_, operand, pattern, escape): return (operand, pattern) if escape is None else (operand, pattern, escape)
+        case Call(_, args): return args
         case Literal() | Param() | Column() | BoundColumn(): return ()
         case _: raise unsupported(node)
+
+
+def find_call(node: Expr) -> Call | None:
+    if isinstance(node, Call): return node
+    return next(filter(None, map(find_call, children(node))), None)
 
 
 def is_constant(node: Expr) -> bool:
@@ -79,9 +86,29 @@ def require_shallow(node: Expr) -> None:
     raise SQLError("expression tree is too large")
 
 
-def bind(node: Expr, table: Table | None, aliases: dict[str, Expr] | None = None) -> Expr:
+def bind(node: Expr, table: Table | None, aliases: dict[str, Expr] | None = None, calls: bool = False) -> Expr:
     require_shallow(node)
-    return bind_tree(node, table, aliases or {})
+    bound = bind_tree(node, table, aliases or {})
+    if not calls and (call := find_call(bound)): raise misuse(call)
+    return bound
+
+
+def lift(node: Expr, calls: list[Call], width: int) -> Expr:
+    def child(part: Expr) -> Expr: return lift(part, calls, width)
+    match node:
+        case Call():
+            if inner := next(filter(None, map(find_call, node.args)), None): raise misuse(inner)
+            if node not in calls: calls.append(node)
+            return BoundColumn(width + calls.index(node), Affinity.BLOB)
+        case Literal() | BoundColumn(): return node
+        case Unary(op, operand): return Unary(op, child(operand))
+        case Binary(op, left, right): return Binary(op, child(left), child(right))
+        case Collate(operand, name): return Collate(child(operand), name)
+        case Between(operand, low, high): return Between(child(operand), child(low), child(high))
+        case In(operand, items): return In(child(operand), tuple(map(child, items)))
+        case Like(op, operand, pattern, escape):
+            return Like(op, child(operand), child(pattern), None if escape is None else child(escape))
+    raise unsupported(node)
 
 
 def bind_tree(node: Expr, table: Table | None, aliases: dict[str, Expr]) -> Expr:
@@ -94,6 +121,7 @@ def bind_tree(node: Expr, table: Table | None, aliases: dict[str, Expr]) -> Expr
             return Binary(K.IS, Unary(K.NOT, Unary(K.NOT, child(left))), Literal(int(word == "true")))
         case Binary(op, left, right): return Binary(op, child(left), child(right))
         case Collate(operand, name): return Collate(child(operand), find_collation(name))
+        case Call(name, args, star): return check_call(Call(name, tuple(map(child, args)), star))
         case Between(operand, low, high): return Between(child(operand), child(low), child(high))
         case In(operand, items): return In(child(operand), tuple(map(child, items)))
         case Like(op, operand, pattern, escape):

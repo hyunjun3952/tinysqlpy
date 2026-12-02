@@ -5,7 +5,8 @@ from collections.abc import Callable, Container, Generator, Iterable
 from contextlib import contextmanager
 from typing import Any
 
-from .binder import bind, require_shallow
+from .aggregates import compute
+from .binder import bind, find_call, lift, require_shallow
 from .btree import BTree
 from .catalog import build_table, require_supported, schema_row, schema_sql
 from .errors import SQLError, malformed
@@ -25,6 +26,7 @@ from .nodes import (
     Begin,
     Binary,
     BoundColumn,
+    Call,
     Collate,
     Column,
     Commit,
@@ -181,15 +183,30 @@ def ordinal(number: int) -> str:
     return f"{number}{ {1: 'st', 2: 'nd', 3: 'rd'}.get(number % 10, 'th') }"
 
 
-def bind_order(node: Expr, term: int, table: Table | None, results: list[Expr], aliases: dict[str, Expr]) -> Expr:
+def bind_order(node: Expr, term: int, table: Table | None, results: list[Expr], aliases: dict[str, Expr], clause: str) -> Expr:
     require_shallow(node)
     match node:
-        case Collate(operand, name): return Collate(bind_order(operand, term, table, results, aliases), find_collation(name))
+        case Collate(operand, name):
+            return Collate(bind_order(operand, term, table, results, aliases, clause), find_collation(name))
         case Column((name,)) if alias := aliases.get(fold(name)): return alias
         case _: pass
-    if (number := integer_literal(node)) is None: return bind(node, table, aliases)
+    if (number := integer_literal(node)) is None: return bind(node, table, aliases, calls=True)
     if 1 <= number <= len(results): return results[number - 1]
-    raise SQLError(f"{ordinal(term)} ORDER BY term out of range - should be between 1 and {len(results)}")
+    raise SQLError(f"{ordinal(term)} {clause} BY term out of range - should be between 1 and {len(results)}")
+
+
+def group_rows(rows: list[Record], keys: list[Expr]) -> list[list[Record]]:
+    if not keys: return [rows]
+    collations = [comparison_collation(key, Literal(None)) for key in keys]
+    groups: dict[tuple[Any, ...], list[Record]] = {}
+    for row in rows:
+        key = tuple(sort_key(collate(evaluate(expr, row), collation)) for expr, collation in zip(keys, collations, strict=True))
+        groups.setdefault(key, []).append(row)
+    return [groups[key] for key in sorted(groups)]
+
+
+def aggregate_rows(groups: list[list[Record]], calls: list[Call], width: int) -> list[Record]:
+    return [(*(group[0] if group else (None,) * width), *(compute(call, group) for call in calls)) for group in groups]
 
 
 def sort_rows(rows: list[Record], term: OrderTerm, expr: Expr) -> None:
@@ -424,15 +441,22 @@ class Database:
             match column:
                 case Star() if table is not None: results.extend(map(table.bound, range(len(table.columns))))
                 case ResultColumn(expr, alias):
-                    results.append(bound := bind(expr, table))
+                    results.append(bound := bind(expr, table, calls=True))
                     if alias is not None: aliases.setdefault(fold(alias), bound)
         where = bind_optional(statement.where, table, aliases)
+        keys = [bind_order(expr, number, table, results, aliases, "GROUP") for number, expr in enumerate(statement.group_by, 1)]
+        if any(map(find_call, keys)): raise SQLError("aggregate functions are not allowed in the GROUP BY clause")
         order = [
-            (term, bind_order(term.expr, number, table, results, aliases))
+            (term, bind_order(term.expr, number, table, results, aliases, "ORDER"))
             for number, term in enumerate(statement.order_by, 1)
         ]
+        calls: list[Call] = []
+        width = 0 if table is None else len(table.columns) + 1
+        results = [lift(result, calls, width) for result in results]
+        order = [(term, lift(expr, calls, width)) for term, expr in order]
         limit, offset = bind_optional(statement.limit, None), bind_optional(statement.offset, None)
         source = [()] if table is None else ((rowid, *values) for rowid, values in table.scan(rowid_key(where, table)))
         rows: list[Record] = [row for row in source if matches(where, row)]
+        if calls or keys: rows = aggregate_rows(group_rows(rows, keys), calls, width)
         for term, expr in reversed(order): sort_rows(rows, term, expr)
         return [tuple(evaluate(result, row) for result in results) for row in limit_rows(rows, limit, offset)]

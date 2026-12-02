@@ -6,6 +6,7 @@ from tinysqlpy.keywords import Keyword as K
 from tinysqlpy.nodes import (
     Begin,
     Binary,
+    Call,
     Check,
     Column,
     ColumnDef,
@@ -275,6 +276,36 @@ class SelectTest(ParserTestCase):
             self.assert_error(sql, f'near "{near}": syntax error')
         for sql in ["SELECT a ORDER", "SELECT a ORDER BY", "SELECT a ORDER BY a,", "SELECT a ORDER BY a NULLS"]:
             self.assert_error(sql, "incomplete input")
+
+    def test_calls(self):
+        a = Column(("a",))
+        for text, call in [
+            ("count(*)", Call("count", star=True)), ("count()", Call("count")), ("sum(a)", Call("sum", (a,))),
+            ("f(a, 1)", Call("f", (a, Literal(1)))), ("COUNT( * )", Call("COUNT", star=True)),
+        ]:
+            with self.subTest(text=text):
+                self.assertEqual(parse_stmt(f"SELECT {text}"), Select((ResultColumn(call),)))
+
+    def test_call_errors(self):
+        for sql, near in [("SELECT f(*, a)", ","), ("SELECT f(a,)", ")"), ("SELECT t.f(a)", "(")]:
+            self.assert_error(sql, f'near "{near}": syntax error')
+        for sql in ["SELECT f(", "SELECT f(*", "SELECT f(a,"]:
+            self.assert_error(sql, "incomplete input")
+
+    def test_group_by(self):
+        a, one = Column(("a",)), Literal(1)
+        for text, terms in [("a", (a,)), ("a, 1", (a, one)), ("a + 1", (Binary(T.PLUS, a, one),))]:
+            with self.subTest(text=text):
+                self.assertEqual(parse_stmt(f"SELECT * FROM t GROUP BY {text}"), Select((Star(),), "t", group_by=terms))
+        self.assertEqual(
+            parse_stmt("SELECT * FROM t WHERE 1 GROUP BY a ORDER BY a LIMIT 1"),
+            Select((Star(),), "t", one, (OrderTerm(a),), one, group_by=(a,)),
+        )
+        for sql, near in [
+            ("SELECT a GROUP a", "a"), ("SELECT a ORDER BY a GROUP BY a", "GROUP"), ("SELECT a GROUP BY a HAVING 1", "HAVING"),
+        ]:
+            self.assert_error(sql, f'near "{near}": syntax error')
+        for sql in ["SELECT a GROUP", "SELECT a GROUP BY", "SELECT a GROUP BY a,"]: self.assert_error(sql, "incomplete input")
 
     def test_limit(self):
         one, two = Literal(1), Literal(2)

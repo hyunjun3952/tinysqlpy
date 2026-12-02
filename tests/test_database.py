@@ -127,6 +127,66 @@ class OrderByTest(DatabaseTestCase):
             self.assert_like_sqlite(sql)
 
 
+class AggregateTest(DatabaseTestCase):
+    setup = [
+        "CREATE TABLE t(g, a, b TEXT COLLATE nocase)",
+        "INSERT INTO t VALUES (1, 10, 'x'), (1, 20, 'X'), (2, NULL, 'y'), (2.0, 5, NULL), (NULL, 7, 'z'), (NULL, 1.5, 'z')",
+    ]
+
+    def test_aggregates(self):
+        for sql in [
+            "SELECT count(*) FROM t", "SELECT count() FROM t", "SELECT count(a), count(b) FROM t", "SELECT COUNT(*) FROM t",
+            "SELECT sum(a), total(a), avg(a), min(a), max(a) FROM t", "SELECT sum(g), total(g), avg(g) FROM t",
+            "SELECT min(b), max(b) FROM t", "SELECT sum(b), total(b), avg(b) FROM t", "SELECT count(*) + 1, -sum(a) FROM t",
+            "SELECT count(*) FROM t WHERE a > 100", "SELECT sum(a), total(a), avg(a), min(a), max(a) FROM t WHERE a > 100",
+            "SELECT count(*), 1", "SELECT sum(1), max('a')", "SELECT a, count(*) FROM t WHERE a = 10",
+            "SELECT count(*) AS n FROM t ORDER BY n", "SELECT count(*) FROM t LIMIT 0", "SELECT sum(a) COLLATE nocase FROM t",
+        ]:
+            self.assert_like_sqlite(sql)
+
+    def test_group_by(self):
+        for sql in [
+            "SELECT g, count(*) FROM t GROUP BY g", "SELECT g, sum(a) FROM t GROUP BY g", "SELECT count(*) FROM t GROUP BY g",
+            "SELECT g, count(*) FROM t GROUP BY g ORDER BY count(*) DESC, g", "SELECT b, count(*) FROM t GROUP BY b",
+            "SELECT g + 1, max(a) FROM t GROUP BY g + 1",
+            "SELECT g, b, count(*) FROM t GROUP BY g, b", "SELECT g AS k, count(*) FROM t GROUP BY k",
+            "SELECT g, count(*) FROM t GROUP BY 1", "SELECT g, count(*) FROM t GROUP BY 1 ORDER BY 2 DESC, 1",
+            "SELECT g, a FROM t GROUP BY g", "SELECT g FROM t GROUP BY g", "SELECT g, count(*) FROM t WHERE a > 1 GROUP BY g",
+            "SELECT g, count(*) FROM t WHERE a > 100 GROUP BY g", "SELECT g, sum(a) FROM t GROUP BY g LIMIT 1 OFFSET 1",
+            "SELECT g, count(*) FROM t GROUP BY g ORDER BY sum(a)", "SELECT min(a) + max(a) FROM t GROUP BY g",
+            "SELECT b, count(*) FROM t GROUP BY b COLLATE binary", "SELECT g FROM t GROUP BY g, g",
+        ]:
+            self.assert_like_sqlite(sql)
+
+    def test_errors(self):
+        for sql in [
+            "SELECT sum(*) FROM t", "SELECT sum() FROM t", "SELECT sum(a, g) FROM t", "SELECT count(a, g) FROM t",
+            "SELECT nope(*) FROM t", "SELECT nope(a) FROM t", "SELECT sum(x) FROM t", "SELECT sum(count(*)) FROM t",
+            "SELECT a FROM t WHERE count(*) > 1", "SELECT a FROM t GROUP BY count(*)",
+            "SELECT a FROM t GROUP BY 0", "SELECT a FROM t GROUP BY 2", "SELECT count(*) AS n FROM t GROUP BY n",
+            "SELECT count(*) FROM t GROUP BY 1", "SELECT g FROM t GROUP BY x", "SELECT a FROM t LIMIT count(*)",
+            "INSERT INTO t(a) VALUES (count(*))", "UPDATE t SET a = sum(a)", "DELETE FROM t WHERE count(*)",
+        ]:
+            self.assert_like_sqlite(sql)
+
+    def test_misuse_in_create_table(self):
+        for body in ["CHECK (count(*) > 1)", "DEFAULT (sum(1))", "AS (max(1))"]:
+            with self.subTest(body=body), self.assertRaisesRegex(SQLError, r"misuse of aggregate function \w+\(\)"):
+                self.database().execute(f"CREATE TABLE u(x, a {body})")
+        with self.assertRaisesRegex(SQLError, r"misuse of aggregate function count\(\)"):
+            self.database().execute("SELECT count(*) AS n FROM t WHERE n > 1")
+
+    def test_integer_overflow(self):
+        database = self.database(["CREATE TABLE u(a)", "INSERT INTO u VALUES (9223372036854775807), (1)"])
+        with self.assertRaisesRegex(SQLError, "integer overflow"): database.execute("SELECT sum(a) FROM u")
+        self.assertEqual(database.execute("SELECT total(a) FROM u"), [(9.223372036854776e18,)])
+
+    def test_table_stays_readable_after_a_group_by(self):
+        database = self.database()
+        database.execute("SELECT g, count(*) FROM t GROUP BY g")
+        self.assertEqual(database.execute("SELECT count(*) FROM t"), [(6,)])
+
+
 class LimitTest(DatabaseTestCase):
     def test_limit(self):
         for clause in [

@@ -13,7 +13,7 @@ class Affinity(Enum):
     REAL = auto()
     BLOB = auto()
 
-type Expr = Literal | Param | Column | BoundColumn | Unary | Binary | Collate | Between | In | Like | Row
+type Expr = Literal | Param | Column | BoundColumn | Unary | Binary | Collate | Between | In | Like | Row | Call
 
 def explicit_name(node: Expr) -> str | None:
     if isinstance(node, Collate): return node.collation
@@ -84,6 +84,12 @@ class Like:  # pattern match such as like or glob
 @dataclass
 class Row:  # row value such as (a, b)
     items: tuple[Expr, ...]
+
+@dataclass
+class Call:  # function call such as count(*) or sum(a)
+    name: str
+    args: tuple[Expr, ...] = ()
+    star: bool = False
 
 @dataclass
 class ForeignKey:  # references clause
@@ -162,6 +168,7 @@ class Select:  # single-table select statement
     order_by: tuple[OrderTerm, ...] = ()
     limit: Expr | None = None
     offset: Expr | None = None
+    group_by: tuple[Expr, ...] = ()
 
 @dataclass
 class Begin: pass

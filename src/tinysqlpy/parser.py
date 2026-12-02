@@ -9,6 +9,7 @@ from .nodes import (
     Begin,
     Between,
     Binary,
+    Call,
     Check,
     Collate,
     Column,
@@ -139,7 +140,16 @@ class Parser:
             case K.NULL: self.advance(); return Literal(None)
             case K.CURRENT_DATE | K.CURRENT_TIME | K.CURRENT_TIMESTAMP: self.advance(); return Literal(token.value)
             case K.CAST | K.RAISE: self.advance(); raise self.error()
-        return self.column()
+        node = self.column()
+        if len(node.parts) == 1 and self.peek().kind is T.LPAREN: return self.call(node.parts[0])
+        return node
+
+    def call(self, name: str) -> Call:
+        self.expect(T.LPAREN)
+        if self.accept(T.STAR): self.expect(T.RPAREN); return Call(name, star=True)
+        if self.accept(T.RPAREN): return Call(name)
+        args = self.comma_list(self.expr); self.expect(T.RPAREN)
+        return Call(name, args)
 
     def group(self) -> Expr:
         items = [self.expr()]
@@ -221,7 +231,13 @@ class Parser:
         self.expect(K.SELECT)
         columns = self.comma_list(self.result_column)
         table = self.name() if self.accept(K.FROM) else None
-        return Select(columns, table, self.where(), self.order_by(), *self.limit())
+        where, group_by, order_by = self.where(), self.group_by(), self.order_by()
+        return Select(columns, table, where, order_by, *self.limit(), group_by)
+
+    def group_by(self) -> tuple[Expr, ...]:
+        if not self.accept(K.GROUP): return ()
+        self.expect(K.BY)
+        return self.comma_list(self.expr)
 
     def limit(self) -> tuple[Expr | None, Expr | None]:
         if not self.accept(K.LIMIT): return None, None
