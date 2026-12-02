@@ -6,7 +6,7 @@ from .evaluator import apply_affinity, column_affinity, evaluate, find_collation
 from .index import Index
 from .nodes import Affinity, BoundColumn, ColumnDef, Expr
 from .record import decode_record, encode_record
-from .values import Record, Value
+from .values import Record
 
 ROWID_NAMES = {"rowid", "_rowid_", "oid"}
 ROWID = -1
@@ -34,7 +34,6 @@ class Table:
         self.checks: list[tuple[str, Expr]] = []
         self.read_only = False
         self.indexes: list[Index] = []
-        self.keys: dict[int, set[Value]] | None = None
 
     def position(self, name: str) -> int | None: return self.positions.get(fold(name))
 

@@ -969,14 +969,12 @@ class SqliteFileTest(FileTestCase):
             database.execute(sql)
         self.assert_file(database, queries)
 
-    def test_tables_with_automatic_indexes_and_triggers_are_read_only(self):
+    def test_tables_with_triggers_are_read_only(self):
         self.sqlite(
-            "CREATE TABLE keyed(a UNIQUE)",
-            "CREATE TABLE watched(a)", "CREATE TRIGGER g AFTER INSERT ON watched BEGIN SELECT 1; END",
-            "CREATE TABLE free(a)", "INSERT INTO keyed VALUES (1)",
+            "CREATE TABLE watched(a)", "CREATE TRIGGER g AFTER INSERT ON watched BEGIN SELECT 1; END", "CREATE TABLE free(a)",
         )
         database = self.file_database(["INSERT INTO free VALUES (1)"])
-        for table in ("keyed", "watched"):
+        for table in ("watched",):
             self.assert_file(database, [f"SELECT * FROM {table}"])
             for sql in [
                 f"INSERT INTO {table} VALUES (3)", f"UPDATE {table} SET a = 3", f"DELETE FROM {table}", f"DROP TABLE {table}",
@@ -1422,3 +1420,59 @@ class FileIndexTest(FileTestCase):
         for sql in ["INSERT INTO t VALUES (3, 3), (4, 1)", "UPDATE t SET b = 1", "UPDATE t SET b = b + 1"]:
             with self.subTest(sql=sql), self.assertRaisesRegex(SQLError, "UNIQUE constraint failed: t.b"): database.execute(sql)
         self.assert_file(database, ["SELECT * FROM t"])
+
+
+class MissingIndexTest(FileTestCase):
+    def test_tables_without_their_automatic_indexes_are_read_only(self):
+        self.sqlite(
+            "CREATE TABLE keyed(a UNIQUE)", "INSERT INTO keyed VALUES (1)", "PRAGMA writable_schema=ON",
+            "DELETE FROM sqlite_schema WHERE name LIKE 'sqlite_autoindex_keyed%'",
+        )
+        database = self.file_database()
+        self.assertEqual(database.execute("SELECT * FROM keyed"), [(1,)])
+        for sql in ["INSERT INTO keyed VALUES (3)", "UPDATE keyed SET a = 3", "DELETE FROM keyed", "DROP TABLE keyed"]:
+            with self.subTest(sql=sql), self.assertRaisesRegex(SQLError, "cannot modify keyed"): database.execute(sql)
+
+class UniqueIndexTest(DatabaseTestCase):
+    setup = [
+        "CREATE TABLE t(a UNIQUE, b TEXT UNIQUE COLLATE nocase, c INTEGER PRIMARY KEY, d)",
+        "INSERT INTO t VALUES (1, 'x', 1, 1), (2, 'Y', 2, NULL), (NULL, 'z', 3, 3), (NULL, 'w', 4, 3)",
+    ]
+
+    def test_constraints(self):
+        for sql in [
+            "INSERT INTO t VALUES (1, 'q', 5, 1)", "INSERT INTO t VALUES (7, 'X', 5, 1)",
+            "INSERT INTO t VALUES (NULL, 'q', 5, 1)",
+            "INSERT INTO t VALUES (7, 'q', 3, 1)", "INSERT INTO t VALUES (7, 'q', 5, 1), (7, 'r', 6, 1)",
+            "UPDATE t SET a = 1 WHERE c = 2",
+            "UPDATE t SET a = a + 1", "UPDATE t SET b = 'x' WHERE c = 2", "UPDATE t SET b = 'W' WHERE c = 4",
+            "UPDATE t SET a = NULL",
+            "DELETE FROM t WHERE a = 1", "DROP INDEX sqlite_autoindex_t_1", "DROP INDEX IF EXISTS sqlite_autoindex_t_2",
+            "CREATE INDEX sqlite_autoindex_t_3 ON t(d)", "SELECT rowid FROM t WHERE a = 2", "SELECT rowid FROM t WHERE b = 'z'",
+            "SELECT rowid FROM t WHERE b = 'Z' COLLATE nocase",
+        ]:
+            self.assert_like_sqlite(sql)
+
+
+class FileUniqueTest(FileTestCase):
+    def test_automatic_indexes_in_files(self):
+        database = self.file_database([
+            "CREATE TABLE t(a UNIQUE, b TEXT UNIQUE COLLATE nocase, c INTEGER PRIMARY KEY, d)",
+            *(f"INSERT INTO t VALUES ({n}, 'k{n}', {n}, 'v{n % 5}')" for n in range(1, 400)),
+            "UPDATE t SET a = a + 1000 WHERE c % 2 = 0", "DELETE FROM t WHERE c % 7 = 0", "CREATE TABLE u(x UNIQUE)",
+            "DROP TABLE u",
+        ])
+        self.assert_file(database, ["SELECT count(*), sum(a) FROM t"])
+        self.assertEqual(
+            self.sqlite("SELECT name, tbl_name, sql FROM sqlite_schema WHERE type = 'index' ORDER BY name"),
+            [[("sqlite_autoindex_t_1", "t", None), ("sqlite_autoindex_t_2", "t", None)]],
+        )
+        with self.assertRaisesRegex(SQLError, "UNIQUE constraint failed: t.b"):
+            database.execute("INSERT INTO t VALUES (-1, 'K1', 9999, 0)")
+        self.assert_file(database, ["SELECT count(*) FROM t"])
+
+    def test_sqlite_automatic_indexes(self):
+        self.sqlite("CREATE TABLE t(a UNIQUE, b)", "INSERT INTO t VALUES (1, 'x'), (2, 'y')")
+        database = self.file_database(["INSERT INTO t VALUES (3, 'z')", "UPDATE t SET a = 9 WHERE a = 1"])
+        with self.assertRaisesRegex(SQLError, "UNIQUE constraint failed: t.a"): database.execute("INSERT INTO t VALUES (2, 'q')")
+        self.assert_file(database, ["SELECT a, b FROM t ORDER BY a"])

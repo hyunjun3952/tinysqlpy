@@ -1,14 +1,14 @@
 import random
 import sys
 import threading
-from collections.abc import Callable, Container, Generator, Iterable
+from collections.abc import Callable, Container, Generator
 from contextlib import contextmanager
 from typing import Any
 
 from .aggregates import compute
 from .binder import Scope, bind, find_call, lift, require_shallow
 from .btree import BTree
-from .catalog import build_index, build_table, index_sql, require_supported, schema_row, schema_sql
+from .catalog import AUTO_INDEX, auto_index, build_index, build_table, index_sql, require_supported, schema_row, schema_sql
 from .errors import SQLError, malformed
 from .evaluator import (
     apply_affinity,
@@ -133,30 +133,6 @@ def unique_error(table: Table, column_name: str) -> SQLError:
 
 def rowid_error(table: Table) -> SQLError:
     return unique_error(table, "rowid" if table.rowid_column is None else table.columns[table.rowid_column].name)
-
-
-def add_keys(table: Table, seen: dict[int, set[Value]], values: Record) -> None:
-    for position, keys in seen.items():
-        if (key := collate(values[position], table.collations[position])) is None: continue
-        if key in keys: raise unique_error(table, table.columns[position].name)
-        keys.add(key)
-
-
-def remove_keys(table: Table, seen: dict[int, set[Value]], values: Record) -> None:
-    for position, keys in seen.items(): keys.discard(collate(values[position], table.collations[position]))
-
-
-def unique_keys(table: Table, rows: Iterable[Record]) -> dict[int, set[Value]]:
-    seen: dict[int, set[Value]] = {position: set() for position in table.unique_positions}
-    if not seen: return seen
-    for values in rows: add_keys(table, seen, values)
-    return seen
-
-
-def take_keys(table: Table) -> dict[int, set[Value]]:
-    if (seen := table.keys) is None: return unique_keys(table, (values for _, values in table.scan()))
-    table.keys = None
-    return seen
 
 
 def bind_optional(node: Expr | None, table: Scope | Table | None, aliases: dict[str, Expr] | None = None) -> Expr | None:
@@ -354,19 +330,30 @@ class Database:
             try: table = self.load_table(root, sql)
             except SQLError as error: self.unsupported[key] = f"unsupported table {name}: {error}"
             else: self.tables[key] = table
-        for kind, _, owner, root, sql in rows:
+        for kind, name, owner, root, sql in rows:
             if kind != "index" or (table := self.tables.get(key := fold(owner))) is None: continue
-            try: table.indexes.append(self.load_index(table, root, sql))
+            try: table.indexes.append(self.load_index(table, name, root, sql))
             except SQLError: guarded.add(key)
+        for key, table in self.tables.items():
+            automatic = sorted(index.positions[0] for index in table.indexes if fold(index.name).startswith(AUTO_INDEX))
+            if automatic != sorted(table.unique_positions): guarded.add(key)
         for key in guarded:
             if key in self.tables: self.tables[key].read_only = True
         self.stale = False
 
-    def load_index(self, table: Table, root: Value, sql: Value) -> Index:
+    def load_index(self, table: Table, name: str, root: Value, sql: Value) -> Index:
+        if sql is None: return self.load_auto_index(table, name, root)
         if not isinstance(sql, str) or not isinstance(statement := parse_stmt(sql), CreateIndex):
             raise SQLError("unsupported index")
         if not isinstance(root, int) or root < 2: raise malformed()
         return build_index(statement, table, lambda order: IndexTree(self.pager, root, order))
+
+    def load_auto_index(self, table: Table, name: str, root: Value) -> Index:
+        if not isinstance(root, int) or root < 2: raise malformed()
+        suffix = fold(name).removeprefix(fold(f"{AUTO_INDEX}{table.name}_"))
+        if not suffix.isdigit() or not 1 <= (number := int(suffix)) <= len(table.unique_positions):
+            raise SQLError("unsupported index")
+        return auto_index(table, number, lambda order: IndexTree(self.pager, root, order))
 
     def load_table(self, root: Value, sql: Value) -> Table:
         if not isinstance(sql, str) or not isinstance(statement := parse_stmt(sql), CreateTable): raise malformed()
@@ -396,6 +383,11 @@ class Database:
         rowid = max((rowid for rowid, _ in schema.scan()), default=0) + 1
         row = ("table", statement.name, statement.name, table.tree.root, schema_sql(sql, statement))
         schema.put(rowid, encode_record(row))
+        for number in range(1, len(table.unique_positions) + 1):
+            index = auto_index(table, number, lambda order: IndexTree.create(self.pager, order))
+            schema.put(rowid + number, encode_record(("index", index.name, table.name, index.tree.root, None)))
+            table.indexes.append(index)
+            self.other_names[fold(index.name)] = "index"
         self.pager.set_header(SCHEMA_COOKIE, self.pager.header(SCHEMA_COOKIE) + 1)
         self.tables[key] = table
 
@@ -439,11 +431,9 @@ class Database:
         if self.other_names.get(key := fold(statement.name)) != "index":
             if statement.if_exists: return
             raise SQLError(f"no such index: {statement.name}")
+        if key.startswith(AUTO_INDEX): raise SQLError("index associated with UNIQUE or PRIMARY KEY constraint cannot be dropped")
         owned = ((table, index) for table in self.tables.values() for index in table.indexes if fold(index.name) == key)
-        if (found := next(owned, None)) is None:
-            if key.startswith("sqlite_autoindex_"):
-                raise SQLError("index associated with UNIQUE or PRIMARY KEY constraint cannot be dropped")
-            raise SQLError(f"cannot drop index {statement.name}: not supported yet")
+        if (found := next(owned, None)) is None: raise SQLError(f"cannot drop index {statement.name}: not supported yet")
         table, index = found
         self.writable(table.name)
         schema = self.schema()
@@ -465,7 +455,6 @@ class Database:
         if (count := len(bound_rows[0])) != len(positions):
             if statement.columns: raise SQLError(f"{count} values for {len(positions)} columns")
             raise SQLError(f"table {statement.table} has {len(positions)} columns but {count} values were supplied")
-        seen = take_keys(table)
         last = table.last_rowid()
         rows: dict[int, Record] = {}
         for exprs in bound_rows:
@@ -473,12 +462,9 @@ class Database:
             rowid = new_rowid(given.pop(ROWID, None), last, table, rows)
             _, values = build_row(table, rowid, table.defaults, given)
             if rowid in table or rowid in rows: raise rowid_error(table)
-            add_keys(table, seen, values)
+            for index in table.indexes: index.insert(rowid, values)
             rows[rowid] = values; last = rowid if last is None else max(last, rowid)
-        for index in table.indexes:
-            for rowid, values in rows.items(): index.insert(rowid, values)
         table.insert(rows)
-        table.keys = seen
 
     def update(self, statement: Update) -> None:
         table = self.writable(statement.table)
@@ -489,29 +475,23 @@ class Database:
         where = bind_optional(statement.where, table)
         rows = dict(table.scan(None if ROWID in changes else rowid_key(where, table)))
         matched = {rowid: values for rowid, values in rows.items() if matches(where, (rowid, *values))}
-        rowids, seen = set(rows), take_keys(table)
+        rowids = set(rows)
         updated: dict[int, Record] = {}
         for rowid, old in matched.items():
             new_id, values = build_row(table, rowid, old, changes)
-            rowids.remove(rowid); remove_keys(table, seen, old)
+            rowids.remove(rowid)
             if new_id in rowids: raise rowid_error(table)
-            add_keys(table, seen, values)
             rowids.add(new_id); updated[new_id] = values
             for index in table.indexes: index.replace(rowid, old, new_id, values)
         table.delete(matched.keys() - updated); table.insert(updated)
-        table.keys = seen
 
     def delete(self, statement: Delete) -> None:
         table = self.writable(statement.table)
         where = bind_optional(statement.where, table)
         rows = table.scan(rowid_key(where, table))
         matched = {rowid: values for rowid, values in rows if matches(where, (rowid, *values))}
-        seen, table.keys = table.keys, None
         table.delete(matched)
         for index in table.indexes: index.remove(matched.items())
-        if seen is None: return
-        for values in matched.values(): remove_keys(table, seen, values)
-        table.keys = seen
 
     def select(self, statement: Select) -> Rows:
         scope = Scope()

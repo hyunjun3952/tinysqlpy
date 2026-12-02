@@ -14,6 +14,7 @@ from .tokens import TokenKind as T
 from .values import Record, Value
 
 MAX_COLUMNS = 2000
+AUTO_INDEX = "sqlite_autoindex_"
 
 
 def check_column(column: ColumnDef) -> None:
@@ -73,6 +74,13 @@ def build_index(statement: CreateIndex, table: Table, open_tree: Callable[[Order
     tree = open_tree(Order(collations, [column.descending for column in statement.columns]))
     label = ", ".join(f"{table.name}.{table.columns[position].name}" for position in positions)
     return Index(statement.name, label, tuple(positions), tree, statement.unique)
+
+
+def auto_index(table: Table, number: int, open_tree: Callable[[Order], IndexTree]) -> Index:
+    position = table.unique_positions[number - 1]
+    tree = open_tree(Order([table.collations[position]], [False]))
+    label = f"{table.name}.{table.columns[position].name}"
+    return Index(f"{AUTO_INDEX}{table.name}_{number}", label, (position,), tree, True)
 
 
 def schema_row(payload: bytes) -> tuple[str, str, str, Value, Value]:

@@ -24,12 +24,12 @@
 - [x] B-tree
 - [x] rollback journal
 
-## 4. 기능 확장 (다음 작업)
+## 4. 기능 확장 (완료)
 
 - [x] 트랜잭션: `BEGIN`, `COMMIT`, `ROLLBACK`
 - [x] 집계 함수와 `GROUP BY`
 - [x] `JOIN`
-- [ ] `CREATE INDEX` (`UNIQUE`, `PRIMARY KEY`의 자동 인덱스 포함)
+- [x] `CREATE INDEX` (`UNIQUE`, `PRIMARY KEY`의 자동 인덱스 포함)
 
 ## 필요해지면
 
