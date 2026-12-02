@@ -30,8 +30,10 @@ from .nodes import (
     Collate,
     Column,
     Commit,
+    CreateIndex,
     CreateTable,
     Delete,
+    DropIndex,
     DropTable,
     Expr,
     Insert,
@@ -317,6 +319,7 @@ class Database:
         match statement:
             case CreateTable(): self.create_table(statement, sql); return None
             case DropTable(): self.drop_table(statement); return None
+            case CreateIndex() | DropIndex(): raise SQLError("CREATE INDEX is not supported yet")
             case Insert(): self.insert(statement); return None
             case Update(): self.update(statement); return None
             case Delete(): self.delete(statement); return None

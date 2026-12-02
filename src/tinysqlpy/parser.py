@@ -15,12 +15,15 @@ from .nodes import (
     Column,
     ColumnDef,
     Commit,
+    CreateIndex,
     CreateTable,
     Delete,
+    DropIndex,
     DropTable,
     Expr,
     ForeignKey,
     In,
+    IndexColumn,
     Insert,
     Join,
     Like,
@@ -191,8 +194,8 @@ class Parser:
 
     def statement(self) -> Stmt:
         match self.key(self.peek()):
-            case K.CREATE: return self.create_table()
-            case K.DROP: return self.drop_table()
+            case K.CREATE: return self.create_index() if self.following(K.UNIQUE, K.INDEX) else self.create_table()
+            case K.DROP: return self.drop_index() if self.following(K.INDEX) else self.drop_table()
             case K.INSERT: return self.insert()
             case K.UPDATE: return self.update()
             case K.DELETE: return self.delete()
@@ -309,6 +312,25 @@ class Parser:
         if if_not_exists := self.accept(K.IF) is not None: self.expect(K.NOT); self.expect(K.EXISTS)
         name = self.name(); columns = self.parenthesized(self.column_def)
         return CreateTable(name, columns, if_not_exists)
+
+    def following(self, *keys: K) -> bool: return self.key(self.tokens[self.pos + 1]) in keys
+
+    def create_index(self) -> CreateIndex:
+        self.expect(K.CREATE); unique = self.accept(K.UNIQUE) is not None; self.expect(K.INDEX)
+        if if_not_exists := self.accept(K.IF) is not None: self.expect(K.NOT); self.expect(K.EXISTS)
+        name = self.name(); self.expect(K.ON); table = self.name()
+        return CreateIndex(name, table, self.parenthesized(self.index_column), unique, if_not_exists)
+
+    def index_column(self) -> IndexColumn:
+        name = self.name()
+        collation = self.name() if self.accept(K.COLLATE) else None
+        if not (descending := self.accept(K.DESC) is not None): self.accept(K.ASC)
+        return IndexColumn(name, collation, descending)
+
+    def drop_index(self) -> DropIndex:
+        self.expect(K.DROP); self.expect(K.INDEX)
+        if if_exists := self.accept(K.IF) is not None: self.expect(K.EXISTS)
+        return DropIndex(self.name(), if_exists)
 
     def drop_table(self) -> DropTable:
         self.expect(K.DROP); self.expect(K.TABLE)

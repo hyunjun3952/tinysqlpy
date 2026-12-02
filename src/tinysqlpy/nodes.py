@@ -192,4 +192,23 @@ class Commit: pass  # commit or end
 @dataclass
 class Rollback: pass
 
-type Stmt = CreateTable | DropTable | Insert | Update | Delete | Select | Begin | Commit | Rollback
+@dataclass
+class IndexColumn:
+    name: str
+    collation: str | None = None
+    descending: bool = False
+
+@dataclass
+class CreateIndex:
+    name: str
+    table: str
+    columns: tuple[IndexColumn, ...]
+    unique: bool = False
+    if_not_exists: bool = False
+
+@dataclass
+class DropIndex:
+    name: str
+    if_exists: bool = False
+
+type Stmt = CreateTable | CreateIndex | DropTable | DropIndex | Insert | Update | Delete | Select | Begin | Commit | Rollback
