@@ -51,11 +51,29 @@ class Order:
 class Node:
     cells: list[bytes]
     children: list[int]
+    size: int | None = None
+
+    def cost(self, cell: bytes) -> int: return len(cell) + (6 if self.children else 2)
+
+    def adjust(self, delta: int) -> None:
+        if self.size is not None: self.size += delta
+
+    def add(self, index: int, cell: bytes) -> None:
+        self.cells.insert(index, cell)
+        self.adjust(self.cost(cell))
+
+    def pop(self, index: int = -1) -> bytes:
+        self.adjust(-self.cost(cell := self.cells.pop(index)))
+        return cell
+
+    def replace(self, index: int, cell: bytes) -> None:
+        self.adjust(len(cell) - len(self.cells[index]))
+        self.cells[index] = cell
 
 
 def used(node: Node) -> int:
-    if node.children: return 12 + sum(len(cell) + 6 for cell in node.cells)
-    return 8 + sum(len(cell) + 2 for cell in node.cells)
+    if node.size is None: node.size = (12 if node.children else 8) + sum(map(node.cost, node.cells))
+    return node.size
 
 
 class IndexTree:
@@ -215,7 +233,7 @@ class IndexTree:
     def insert(self, payload: bytes) -> None:
         path, _ = self.descend(self.order.key(decode_record(payload)), False)
         number, index = path[-1]
-        self.nodes[number].cells.insert(index, self.make_cell(payload))
+        self.nodes[number].add(index, self.make_cell(payload))
         self.dirty.add(number)
         self.fix(path)
 
@@ -227,7 +245,7 @@ class IndexTree:
         for page, _ in list(self.overflow(node.cells[index])): self.pager.free(page)
         self.dirty.add(number)
         if not node.children:
-            del node.cells[index]
+            node.pop(index)
             self.fix(path)
             return
         child = node.children[index]
@@ -238,7 +256,7 @@ class IndexTree:
             if not leaf.children: break
             child = leaf.children[-1]
         if not leaf.cells: raise malformed()
-        node.cells[index] = leaf.cells.pop()
+        node.replace(index, leaf.pop())
         self.dirty.add(child)
         self.fix(path)
 
@@ -275,6 +293,7 @@ class IndexTree:
         pages = numbers[:len(parts)] + [self.allocate(part) for part in parts[len(numbers):]]
         parent.cells[first:first + count - 1] = separators
         parent.children[first:first + count] = pages
+        parent.size = None
         self.dirty.add(number)
 
     def split(self, node: Node) -> tuple[list[Node], list[bytes]]:

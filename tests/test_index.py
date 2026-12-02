@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 from tinysqlpy.btree import BTree
-from tinysqlpy.index import IndexTree, Order
+from tinysqlpy.index import IndexTree, Node, Order, used
 from tinysqlpy.pager import Pager
 from tinysqlpy.record import decode_record, encode_record
 
@@ -30,6 +30,16 @@ def make_payloads(rng, count, width, start=1):
 
 
 def ordered(order, payloads): return sorted(payloads, key=lambda payload: order.key(decode_record(payload)))
+
+
+class NodeSizeTest(unittest.TestCase):
+    def test_incremental_size_matches_sum(self):
+        for count, measured in [(0, True), (6, True), (0, False), (6, False)]:
+            with self.subTest(children=count, measured=measured):
+                node = Node([b"aa", b"bbbb", b"c", b"dddddd", b"e"], list(range(count)))
+                if measured: used(node)
+                node.add(2, b"xyz"); node.pop(0); node.replace(1, b"q"); node.pop()
+                self.assertEqual(used(node), used(Node(list(node.cells), list(node.children))))
 
 
 class ModelTest(unittest.TestCase):
