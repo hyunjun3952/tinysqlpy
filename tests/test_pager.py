@@ -37,7 +37,6 @@ class PageTest(PagerTestCase):
         reopened = self.pager(self.path)
         self.assertEqual((reopened.size, reopened.page_size, reopened.read(2)), (3, 4096, b"x" * 4096))
         self.assertEqual(os.path.getsize(self.path), 3 * 4096)
-
     def test_rollback(self):
         for path in (None, self.path):
             with self.subTest(path=path):

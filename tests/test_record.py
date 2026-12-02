@@ -5,7 +5,14 @@ from tinysqlpy.record import decode_record, encode_record, encode_varint, read_v
 from tinysqlpy.values import MAX_INT, MIN_INT
 
 
-class VarintTest(unittest.TestCase):
+class RecordTestCase(unittest.TestCase):
+    def assert_malformed(self, cases, read, *arguments):
+        for data in cases:
+            with self.subTest(data=data), self.assertRaisesRegex(SQLError, "malformed"):
+                read(data, *arguments)
+
+
+class VarintTest(RecordTestCase):
     def test_encoding(self):
         for number, expected in [
             (0, "00"), (127, "7f"), (128, "8100"), (16383, "ff7f"), (16384, "818000"), ((1 << 56) - 1, "ff" * 7 + "7f"),
@@ -24,12 +31,10 @@ class VarintTest(unittest.TestCase):
                     self.assertEqual(varint_size(number), len(data))
 
     def test_truncated(self):
-        for data in [b"", b"\x80", b"\xff" * 8]:
-            with self.subTest(data=data), self.assertRaisesRegex(SQLError, "malformed"):
-                read_varint(data, 0)
+        self.assert_malformed([b"", b"\x80", b"\xff" * 8], read_varint, 0)
 
 
-class RecordTest(unittest.TestCase):
+class RecordTest(RecordTestCase):
     def test_encoding(self):
         for values, expected in [
             ((), "01"), ((None,), "0200"), ((0, 1), "030809"), ((2, -1), "03010102ff"), ((128,), "02020080"),
@@ -61,9 +66,9 @@ class RecordTest(unittest.TestCase):
         self.assertEqual(decode_record(bytes.fromhex("02077ff8000000000000")), (None,))
 
     def test_malformed(self):
-        for data in ["", "05", "020a", "020b", "0201", "030f", "0200ff", "028101"]:
-            with self.subTest(data=data), self.assertRaisesRegex(SQLError, "malformed"):
-                decode_record(bytes.fromhex(data))
+        self.assert_malformed(
+            [bytes.fromhex(data) for data in ["", "05", "020a", "020b", "0201", "030f", "0200ff", "028101"]], decode_record,
+        )
 
 
 if __name__ == "__main__":

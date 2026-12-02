@@ -414,9 +414,11 @@ class JoinTest(ParserTestCase):
                 self.assertEqual(parse_stmt(sql), expected)
 
     def test_join_errors(self):
-        for sql in ["SELECT * FROM a LEFT b", "SELECT * FROM a INNER", "SELECT * FROM a JOIN"]:
-            with self.subTest(sql=sql):
-                self.assertRaises(SQLError, parse_stmt, sql)
+        for sql, message in [
+            ("SELECT * FROM a LEFT b", 'near "b": syntax error'), ("SELECT * FROM a INNER", "incomplete input"),
+            ("SELECT * FROM a JOIN", "incomplete input"),
+        ]:
+            self.assert_error(sql, message)
 
 
 class IndexTest(ParserTestCase):

@@ -3,7 +3,14 @@ import unittest
 from tinysqlpy.keywords import JOIN_KEYWORDS, RESERVED_KEYWORDS, Keyword, lookup
 
 
-class LookupTest(unittest.TestCase):
+class KeywordTestCase(unittest.TestCase):
+    def assert_reserved(self, keywords, reserved):
+        for keyword in keywords:
+            with self.subTest(keyword=keyword):
+                (self.assertIn if reserved else self.assertNotIn)(keyword, RESERVED_KEYWORDS)
+
+
+class LookupTest(KeywordTestCase):
     def test_every_keyword_in_any_case(self):
         for keyword in Keyword:
             for text in [keyword.name, keyword.name.lower(), keyword.name.title()]:
@@ -21,16 +28,12 @@ class LookupTest(unittest.TestCase):
         self.assertIsNone(lookup(text))
 
 
-class KeywordPropertyTest(unittest.TestCase):
+class KeywordPropertyTest(KeywordTestCase):
     def test_reserved(self):
-        for keyword in [Keyword.ADD, Keyword.SELECT, Keyword.FROM, Keyword.WHERE, Keyword.NOTHING]:
-            with self.subTest(keyword=keyword):
-                self.assertIn(keyword, RESERVED_KEYWORDS)
+        self.assert_reserved([Keyword.ADD, Keyword.SELECT, Keyword.FROM, Keyword.WHERE, Keyword.NOTHING], True)
 
     def test_not_reserved(self):
-        for keyword in [Keyword.ABORT, Keyword.KEY, Keyword.LEFT, Keyword.ROW, Keyword.WITH, Keyword.WITHOUT]:
-            with self.subTest(keyword=keyword):
-                self.assertNotIn(keyword, RESERVED_KEYWORDS)
+        self.assert_reserved([Keyword.ABORT, Keyword.KEY, Keyword.LEFT, Keyword.ROW, Keyword.WITH, Keyword.WITHOUT], False)
 
     def test_reserved_count(self):
         self.assertEqual(len(RESERVED_KEYWORDS), 58)

@@ -857,7 +857,7 @@ class FileTest(FileTestCase):
         database = nested(850, self.file_database)
         nested(850, lambda: database.execute("INSERT INTO t VALUES (1, 1)"))
         self.assertEqual(database.execute("SELECT * FROM t"), [(1, 1)])
-        with self.assertRaises(SQLError): database.execute("SELECT nope")
+        with self.assertRaisesRegex(SQLError, "no such column: nope"): database.execute("SELECT nope")
         for depth in range(limit - 60, limit):
             with contextlib.suppress(RecursionError): nested(depth, lambda: database.execute("SELECT 1"))
         self.assertEqual(sys.getrecursionlimit(), limit)
@@ -886,8 +886,11 @@ class FileTest(FileTestCase):
     def test_failed_statement_changes_nothing(self):
         database = self.file_database(["CREATE TABLE t(a UNIQUE)", "INSERT INTO t VALUES (1)"])
         with open(self.path, "rb") as file: before = file.read()
-        for sql in ["INSERT INTO t VALUES (2), (1)", "CREATE TABLE u(a CHECK (x))", "DROP TABLE nope"]:
-            with self.subTest(sql=sql), self.assertRaises(SQLError): database.execute(sql)
+        for sql, message in [
+            ("INSERT INTO t VALUES (2), (1)", "UNIQUE constraint failed: t.a"),
+            ("CREATE TABLE u(a CHECK (x))", "no such column: x"), ("DROP TABLE nope", "no such table: nope"),
+        ]:
+            with self.subTest(sql=sql), self.assertRaisesRegex(SQLError, message): database.execute(sql)
         with open(self.path, "rb") as file: self.assertEqual(file.read(), before)
 
 

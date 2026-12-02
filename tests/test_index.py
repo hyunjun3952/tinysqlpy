@@ -32,7 +32,12 @@ def make_payloads(rng, count, width, start=1):
 def ordered(order, payloads): return sorted(payloads, key=lambda payload: order.key(decode_record(payload)))
 
 
-class NodeSizeTest(unittest.TestCase):
+class IndexTestCase(unittest.TestCase):
+    def assert_scan(self, tree, order, payloads):
+        self.assertEqual(list(tree.scan()), ordered(order, payloads))
+
+
+class NodeSizeTest(IndexTestCase):
     def test_incremental_size_matches_sum(self):
         for count, measured in [(0, True), (6, True), (0, False), (6, False)]:
             with self.subTest(children=count, measured=measured):
@@ -42,7 +47,7 @@ class NodeSizeTest(unittest.TestCase):
                 self.assertEqual(used(node), used(Node(list(node.cells), list(node.children))))
 
 
-class ModelTest(unittest.TestCase):
+class ModelTest(IndexTestCase):
     def test_random_changes(self):
         for seed, count, width, order in [
             (1, 300, 3, PLAIN), (2, 3000, 4, PLAIN), (3, 400, 400, PLAIN), (4, 60, 2500, PLAIN),
@@ -53,7 +58,7 @@ class ModelTest(unittest.TestCase):
                 tree = IndexTree.create(memory_pager(), order)
                 model = make_payloads(rng, count, width)
                 tree.apply([], rng.sample(sorted(model), len(model)))
-                self.assertEqual(list(tree.scan()), ordered(order, model))
+                self.assert_scan(tree, order, model)
                 next_rowid = count + 1
                 for _ in range(12):
                     removed = set(rng.sample(sorted(model), len(model) * rng.randint(0, 3) // 4))
@@ -61,7 +66,7 @@ class ModelTest(unittest.TestCase):
                     next_rowid += count
                     tree.apply(removed, added)
                     model = (model - removed) | added
-                    self.assertEqual(list(tree.scan()), ordered(order, model))
+                    self.assert_scan(tree, order, model)
                 tree.apply(model, [])
                 self.assertEqual(list(tree.scan()), [])
 
@@ -109,7 +114,7 @@ class ModelTest(unittest.TestCase):
                 self.assertLessEqual(len(pager.dirty), limit)
 
 
-class SqliteTest(unittest.TestCase):
+class SqliteTest(IndexTestCase):
     def check(self, index_sql, order):
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, "x.db")
@@ -128,12 +133,12 @@ class SqliteTest(unittest.TestCase):
             pager = Pager(path)
             pager.open()
             tree = IndexTree(pager, root, order)
-            self.assertEqual(list(tree.scan()), ordered(order, everything))
+            self.assert_scan(tree, order, everything)
             tree.apply(everything, [])
             self.assertEqual(list(tree.scan()), [])
             shuffled = rng.sample(everything, len(everything))
             for start in range(0, len(shuffled), 500): tree.apply([], shuffled[start:start + 500])
-            self.assertEqual(list(tree.scan()), ordered(order, everything))
+            self.assert_scan(tree, order, everything)
             half = everything[::2]
             tree.apply(half, [])
             tree.apply([], half)

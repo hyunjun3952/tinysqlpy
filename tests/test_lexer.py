@@ -25,8 +25,8 @@ class LexerTestCase(unittest.TestCase):
         with self.subTest(sql=sql), self.assertRaisesRegex(SQLError, message):
             Lexer(sql).tokenize()
 
-    # The quoted text is compared too, so a bad token that ends too early or too late is caught.
     def assert_unrecognized(self, sql, token):
+        """The quoted text is compared too, so a bad token that ends too early or too late is caught."""
         self.assert_error(sql, re.escape(f'unrecognized token: "{token}"'))
 
 
@@ -108,8 +108,8 @@ class NumberTest(LexerTestCase):
     def test_integer_too_big_becomes_real(self):
         self.assert_token("9223372036854775808", T.REAL, 2.0**63)
 
-    # 5000 digits is past the length Python's int() accepts, which must not leak out as an error.
     def test_very_long_integers(self):
+        """5000 digits is past the length Python's int() accepts, which must not leak out as an error."""
         self.assert_token("1" * 5000, T.REAL, float("inf"))
         for sql, value in [("0" * 5000, 0), ("0" * 5000 + "7", 7), ("0" * 5000 + "9223372036854775807", 2**63 - 1)]:
             self.assert_token(sql, T.INTEGER, value)
