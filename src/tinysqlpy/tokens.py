@@ -12,6 +12,7 @@ class QuoteKind(Enum):
     BACKTICK = auto()
 
 class TokenKind(Enum):
+    __hash__ = object.__hash__
     INTEGER = auto()       # 42, 0x2A
     REAL = auto()          # 1.5, .5, 1e3
     STR = auto()           # 'abc'

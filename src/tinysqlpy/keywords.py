@@ -3,6 +3,7 @@ from enum import Enum, auto
 
 
 class Keyword(Enum):
+    __hash__ = object.__hash__
     ABORT = auto()  # on conflict, undo the current statement
     ACTION = auto()  # part of no action
     ADD = auto()  # adds a column in alter table

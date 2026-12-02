@@ -7,6 +7,7 @@ from .tokens import TokenKind as T
 
 
 class Affinity(Enum):
+    __hash__ = object.__hash__
     TEXT = auto()
     NUMERIC = auto()
     INTEGER = auto()

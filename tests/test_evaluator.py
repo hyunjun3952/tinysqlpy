@@ -66,6 +66,13 @@ class ComparisonTest(EvaluatorTestCase):
     def test_operators(self):
         self.assert_values([("1 < 2", 1), ("2 <= 1", 0), ("1 = 1.0", 1), ("1 != 2", 1), ("'a' > 'B'", 1), ("2 >= 2", 1)])
 
+    def test_integers_and_reals_compare_exactly(self):
+        self.assert_values([
+            ("9007199254740993 = 9007199254740992.0", 0), ("9007199254740993 > 9007199254740992.0", 1),
+            ("9007199254740992.0 < 9007199254740993", 1), ("9223372036854775807 < 9.3e18", 1), ("-1 < -0.5", 1),
+            ("1 = NULL", None), ("NULL < 1.5", None), ("1.5 != 1.5", 0), ("2 >= 2.0", 1), ("1 IS 1.0", 1),
+        ])
+
     def test_types_order_numbers_text_blobs(self):
         self.assert_values([("1 = '1'", 0), ("999 < '1'", 1), ("'z' < x'00'", 1), ("'a' = x'61'", 0)])
 

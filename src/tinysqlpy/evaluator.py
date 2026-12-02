@@ -22,6 +22,7 @@ COMPARISONS: dict[K | T, Callable[[Any, Any], Any]] = {
 ARITHMETIC = {T.PLUS: operator.add, T.MINUS: operator.sub, T.STAR: operator.mul, T.SLASH: operator.truediv}
 BITWISE = {T.AMP, T.PIPE, T.SHL, T.SHR}
 NUMERIC_AFFINITIES = {Affinity.NUMERIC, Affinity.INTEGER, Affinity.REAL}
+NUMBER_TYPES = (int, float)
 KEPT_TYPES: dict[Affinity, type] = {Affinity.TEXT: str, Affinity.NUMERIC: int, Affinity.INTEGER: int, Affinity.REAL: float}
 
 
@@ -205,7 +206,9 @@ def binary_rules(node: Binary) -> tuple[Affinity, str]:
 
 def compare(op: K | T, a: Value, b: Value, rules: tuple[Affinity, str]) -> Value:
     affinity, collation = rules
-    return binary(op, convert(a, affinity, collation), convert(b, affinity, collation))
+    a, b = convert(a, affinity, collation), convert(b, affinity, collation)
+    if op is not K.IS and type(a) in NUMBER_TYPES and type(b) in NUMBER_TYPES: return int(COMPARISONS[op](a, b))
+    return binary(op, a, b)
 
 
 def between(node: Between, row: Record) -> int | None:
@@ -239,9 +242,9 @@ def pattern_match(node: Like, row: Record) -> int | None:
 
 def walk(node: Expr, row: Record) -> Value:
     match node:
+        case BoundColumn(index): return row[index]
         case Literal(value) if not isinstance(value, K): return value
         case Literal(K() as keyword): raise SQLError(f"unsupported expression: {keyword.name}")
-        case BoundColumn(index): return row[index]
         case Collate(operand): return walk(operand, row)
         case Unary(op, operand): return unary(op, walk(operand, row))
         case Binary(op, left, right) if op is K.IS or op in COMPARISONS:
