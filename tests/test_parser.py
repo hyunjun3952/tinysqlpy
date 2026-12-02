@@ -16,6 +16,7 @@ from tinysqlpy.nodes import (
     DropTable,
     ForeignKey,
     Insert,
+    Join,
     Literal,
     OrderTerm,
     Param,
@@ -24,11 +25,14 @@ from tinysqlpy.nodes import (
     Row,
     Select,
     Star,
+    TableRef,
     Unary,
     Update,
 )
 from tinysqlpy.parser import parse_expr, parse_stmt
 from tinysqlpy.tokens import TokenKind as T
+
+table_t = TableRef("t")
 
 
 class ParserTestCase(unittest.TestCase):
@@ -246,14 +250,14 @@ class InsertTest(ParserTestCase):
 class SelectTest(ParserTestCase):
     def test_select(self):
         a, one = Column(("a",)), Literal(1)
-        all_from_t = Select((Star(),), "t")
+        all_from_t = Select((Star(),), table_t)
         for sql, expected in [
             ("SELECT * FROM t", all_from_t), ("select * from t;", all_from_t),
             ("SELECT 1", Select((ResultColumn(one),))), ("SELECT 1 WHERE 1", Select((ResultColumn(one),), where=one)),
-            ("SELECT a, 1, * FROM t", Select((ResultColumn(a), ResultColumn(one), Star()), "t")),
-            ("SELECT a * 1 FROM t", Select((ResultColumn(Binary(T.STAR, a, one)),), "t")),
-            ('SELECT t.a FROM "t"', Select((ResultColumn(Column(("t", "a"))),), "t")),
-            ("SELECT * FROM t WHERE a > 1", Select((Star(),), "t", Binary(T.GT, a, one))),
+            ("SELECT a, 1, * FROM t", Select((ResultColumn(a), ResultColumn(one), Star()), table_t)),
+            ("SELECT a * 1 FROM t", Select((ResultColumn(Binary(T.STAR, a, one)),), table_t)),
+            ('SELECT t.a FROM "t"', Select((ResultColumn(Column(("t", "a"))),), table_t)),
+            ("SELECT * FROM t WHERE a > 1", Select((Star(),), table_t, Binary(T.GT, a, one))),
         ]:
             with self.subTest(sql=sql):
                 self.assertEqual(parse_stmt(sql), expected)
@@ -266,7 +270,7 @@ class SelectTest(ParserTestCase):
             ("a DESC NULLS LAST", (OrderTerm(a, True, False),)), ("asc desc", (OrderTerm(Column(("asc",)), True),)),
         ]:
             with self.subTest(text=text):
-                self.assertEqual(parse_stmt(f"SELECT * FROM t ORDER BY {text}"), Select((Star(),), "t", order_by=terms))
+                self.assertEqual(parse_stmt(f"SELECT * FROM t ORDER BY {text}"), Select((Star(),), table_t, order_by=terms))
 
     def test_order_by_errors(self):
         for sql, near in [
@@ -296,10 +300,10 @@ class SelectTest(ParserTestCase):
         a, one = Column(("a",)), Literal(1)
         for text, terms in [("a", (a,)), ("a, 1", (a, one)), ("a + 1", (Binary(T.PLUS, a, one),))]:
             with self.subTest(text=text):
-                self.assertEqual(parse_stmt(f"SELECT * FROM t GROUP BY {text}"), Select((Star(),), "t", group_by=terms))
+                self.assertEqual(parse_stmt(f"SELECT * FROM t GROUP BY {text}"), Select((Star(),), table_t, group_by=terms))
         self.assertEqual(
             parse_stmt("SELECT * FROM t WHERE 1 GROUP BY a ORDER BY a LIMIT 1"),
-            Select((Star(),), "t", one, (OrderTerm(a),), one, group_by=(a,)),
+            Select((Star(),), table_t, one, (OrderTerm(a),), one, group_by=(a,)),
         )
         for sql, near in [
             ("SELECT a GROUP a", "a"), ("SELECT a ORDER BY a GROUP BY a", "GROUP"), ("SELECT a GROUP BY a HAVING 1", "HAVING"),
@@ -311,7 +315,7 @@ class SelectTest(ParserTestCase):
         one, two = Literal(1), Literal(2)
         for text, limit, offset in [("LIMIT 1", one, None), ("LIMIT 1 OFFSET 2", one, two), ("limit 2, 1", one, two)]:
             with self.subTest(text=text):
-                self.assertEqual(parse_stmt(f"SELECT * FROM t {text}"), Select((Star(),), "t", limit=limit, offset=offset))
+                self.assertEqual(parse_stmt(f"SELECT * FROM t {text}"), Select((Star(),), table_t, limit=limit, offset=offset))
 
     def test_limit_errors(self):
         for sql, near in [
@@ -327,7 +331,7 @@ class SelectTest(ParserTestCase):
             ("AS b", "b"), ("b", "b"), ('"b c"', "b c"), ("AS 'b'", "b"), ("'b'", "b"), ("key", "key"), ("AS left", "left"),
         ]:
             with self.subTest(text=text):
-                self.assertEqual(parse_stmt(f"SELECT a {text} FROM t"), Select((ResultColumn(Column(("a",)), alias),), "t"))
+                self.assertEqual(parse_stmt(f"SELECT a {text} FROM t"), Select((ResultColumn(Column(("a",)), alias),), table_t))
 
     def test_syntax_errors(self):
         for sql, near in [
@@ -375,3 +379,26 @@ class ErrorTest(ParserTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class JoinTest(ParserTestCase):
+    def test_join(self):
+        a, b, on = TableRef("a"), TableRef("b", "x"), Binary(T.EQ, Column(("a", "id")), Column(("x", "id")))
+        star = (Star(),)
+        for sql, expected in [
+            ("SELECT * FROM a, b x", Select(star, a, joins=(Join(b),))),
+            ("SELECT * FROM a JOIN b AS x", Select(star, a, joins=(Join(b),))),
+            ("SELECT * FROM a INNER JOIN b x ON a.id = x.id", Select(star, a, joins=(Join(b, on),))),
+            ("SELECT * FROM a CROSS JOIN b x", Select(star, a, joins=(Join(b),))),
+            ("SELECT * FROM a LEFT JOIN b x ON a.id = x.id", Select(star, a, joins=(Join(b, on, True),))),
+            ("SELECT * FROM a LEFT OUTER JOIN b x ON a.id = x.id", Select(star, a, joins=(Join(b, on, True),))),
+            ("SELECT * FROM a, b x JOIN a WHERE 1", Select(star, a, Literal(1), joins=(Join(b), Join(a)))),
+            ("SELECT a.*, x.* FROM a", Select((Star("a"), Star("x")), a)),
+        ]:
+            with self.subTest(sql=sql):
+                self.assertEqual(parse_stmt(sql), expected)
+
+    def test_join_errors(self):
+        for sql in ["SELECT * FROM a LEFT b", "SELECT * FROM a INNER", "SELECT * FROM a JOIN"]:
+            with self.subTest(sql=sql):
+                self.assertRaises(SQLError, parse_stmt, sql)

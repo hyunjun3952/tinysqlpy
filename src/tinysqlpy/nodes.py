@@ -147,7 +147,8 @@ class Delete:
     where: Expr | None = None
 
 @dataclass
-class Star: pass  # * in the select list
+class Star:  # * or table.* in the select list
+    table: str | None = None
 
 @dataclass
 class ResultColumn:  # select list expression with optional alias
@@ -161,14 +162,26 @@ class OrderTerm:
     nulls_first: bool | None = None
 
 @dataclass
-class Select:  # single-table select statement
+class TableRef:  # table name in from with optional alias
+    name: str
+    alias: str | None = None
+
+@dataclass
+class Join:  # joined table, with on condition and left outer flag
+    table: TableRef
+    on: Expr | None = None
+    left: bool = False
+
+@dataclass
+class Select:
     columns: tuple[ResultColumn | Star, ...]
-    table: str | None = None
+    table: TableRef | None = None
     where: Expr | None = None
     order_by: tuple[OrderTerm, ...] = ()
     limit: Expr | None = None
     offset: Expr | None = None
     group_by: tuple[Expr, ...] = ()
+    joins: tuple[Join, ...] = ()
 
 @dataclass
 class Begin: pass

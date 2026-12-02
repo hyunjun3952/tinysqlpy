@@ -28,7 +28,7 @@
 
 - [x] 트랜잭션: `BEGIN`, `COMMIT`, `ROLLBACK`
 - [x] 집계 함수와 `GROUP BY`
-- [ ] `JOIN`
+- [x] `JOIN`
 - [ ] `CREATE INDEX` (`UNIQUE`, `PRIMARY KEY`의 자동 인덱스 포함)
 
 ## 필요해지면

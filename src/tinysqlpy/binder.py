@@ -1,3 +1,5 @@
+from dataclasses import dataclass, replace
+
 from .aggregates import check_call, misuse
 from .errors import SQLError
 from .evaluator import evaluate, find_collation, fold
@@ -12,22 +14,64 @@ MAX_EXPR_DEPTH = 250
 def unsupported(node: Expr) -> SQLError: return SQLError(f"unsupported expression: {type(node).__name__}")
 
 
-def truth_name(node: Expr, table: Table | None) -> str | None:
+@dataclass
+class Source:
+    alias: str
+    table: Table
+    offset: int
+
+    def bound(self, position: int) -> BoundColumn:
+        bound = self.table.bound(position)
+        return replace(bound, index=bound.index + self.offset)
+
+
+class Scope:
+    def __init__(self, table: Table | None = None) -> None:
+        self.sources: list[Source] = []
+        self.width = 0
+        if table is not None: self.add(table)
+
+    def add(self, table: Table, alias: str | None = None) -> None:
+        self.sources.append(Source(fold(alias or table.name), table, self.width))
+        self.width += len(table.columns) + 1
+
+    def has(self, name: str) -> bool: return any(source.table.position(name) is not None for source in self.sources)
+
+    def named(self, qualifier: list[str]) -> list[Source]:
+        match qualifier:
+            case []: return self.sources
+            case [alias] | ["main", alias]: return [source for source in self.sources if source.alias == alias]
+            case _: return []
+
+    def find(self, qualifier: list[str], name: str) -> list[BoundColumn]:
+        found: list[BoundColumn] = []
+        for source in self.named(qualifier):
+            if (position := source.table.position(name)) is not None: found.append(source.bound(position))
+            elif name in ROWID_NAMES: found.append(source.bound(ROWID))
+        return found
+
+    def star(self, qualifier: str | None) -> list[BoundColumn]:
+        sources = self.sources if qualifier is None else [source for source in self.sources if source.alias == fold(qualifier)]
+        if qualifier is not None and not sources: raise SQLError(f"no such table: {qualifier}")
+        return [source.bound(position) for source in sources for position in range(len(source.table.columns))]
+
+
+def truth_name(node: Expr, scope: Scope | None) -> str | None:
     if not isinstance(node, Column) or node.quote is not None or len(node.parts) != 1: return None
     if (name := fold(node.parts[0])) not in ("true", "false"): return None
-    if table is not None and table.position(name) is not None: return None
+    if scope is not None and scope.has(name): return None
     return name
 
 
-def resolve(column: Column, table: Table | None, aliases: dict[str, Expr]) -> Expr:
+def resolve(column: Column, scope: Scope | None, aliases: dict[str, Expr]) -> Expr:
     *qualifier, name = [fold(part) for part in column.parts]
-    if table is not None and qualifier in([], [fold(table.name)], ["main", fold(table.name)]):
-        if (position := table.position(name)) is not None: return table.bound(position)
-        if name in ROWID_NAMES: return table.bound(ROWID)
+    if scope is not None and (found := scope.find(qualifier, name)):
+        if len(found) > 1: raise SQLError(f"ambiguous column name: {'.'.join(column.parts)}")
+        return found[0]
     if not qualifier:
         if alias := aliases.get(name): return alias
         if column.quote is QuoteKind.DOUBLE: return Literal(column.parts[0])
-        if word := truth_name(column, table): return Literal(int(word == "true"))
+        if word := truth_name(column, scope): return Literal(int(word == "true"))
     raise SQLError(f"no such column: {'.'.join(column.parts)}")
 
 
@@ -86,9 +130,9 @@ def require_shallow(node: Expr) -> None:
     raise SQLError("expression tree is too large")
 
 
-def bind(node: Expr, table: Table | None, aliases: dict[str, Expr] | None = None, calls: bool = False) -> Expr:
+def bind(node: Expr, scope: Scope | Table | None, aliases: dict[str, Expr] | None = None, calls: bool = False) -> Expr:
     require_shallow(node)
-    bound = bind_tree(node, table, aliases or {})
+    bound = bind_tree(node, Scope(scope) if isinstance(scope, Table) else scope, aliases or {})
     if not calls and (call := find_call(bound)): raise misuse(call)
     return bound
 
@@ -111,13 +155,13 @@ def lift(node: Expr, calls: list[Call], width: int) -> Expr:
     raise unsupported(node)
 
 
-def bind_tree(node: Expr, table: Table | None, aliases: dict[str, Expr]) -> Expr:
-    def child(part: Expr) -> Expr: return bind_tree(part, table, aliases)
+def bind_tree(node: Expr, scope: Scope | None, aliases: dict[str, Expr]) -> Expr:
+    def child(part: Expr) -> Expr: return bind_tree(part, scope, aliases)
     match node:
         case Literal(): return node
-        case Column(): return resolve(node, table, aliases)
+        case Column(): return resolve(node, scope, aliases)
         case Unary(op, operand): return Unary(op, child(operand))
-        case Binary(K.IS, left, right) if (word := truth_name(right, table)) and word not in aliases:
+        case Binary(K.IS, left, right) if (word := truth_name(right, scope)) and word not in aliases:
             return Binary(K.IS, Unary(K.NOT, Unary(K.NOT, child(left))), Literal(int(word == "true")))
         case Binary(op, left, right): return Binary(op, child(left), child(right))
         case Collate(operand, name): return Collate(child(operand), find_collation(name))

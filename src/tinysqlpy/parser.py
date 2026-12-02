@@ -22,6 +22,7 @@ from .nodes import (
     ForeignKey,
     In,
     Insert,
+    Join,
     Like,
     Literal,
     OrderTerm,
@@ -32,6 +33,7 @@ from .nodes import (
     Select,
     Star,
     Stmt,
+    TableRef,
     Unary,
     Update,
 )
@@ -230,9 +232,27 @@ class Parser:
     def select(self) -> Select:
         self.expect(K.SELECT)
         columns = self.comma_list(self.result_column)
-        table = self.name() if self.accept(K.FROM) else None
+        table = self.table_ref() if self.accept(K.FROM) else None
+        joins: list[Join] = []
+        while table and (join := self.join()): joins.append(join)
         where, group_by, order_by = self.where(), self.group_by(), self.order_by()
-        return Select(columns, table, where, order_by, *self.limit(), group_by)
+        return Select(columns, table, where, order_by, *self.limit(), group_by, tuple(joins))
+
+    def table_ref(self) -> TableRef:
+        name = self.name()
+        if self.accept(K.AS) or self.is_word(): return TableRef(name, self.name())
+        return TableRef(name)
+
+    def join(self) -> Join | None:
+        if self.accept(T.COMMA): return Join(self.table_ref())
+        start = self.pos
+        if left := self.accept(K.LEFT) is not None: self.accept(K.OUTER)
+        elif not self.accept(K.INNER): self.accept(K.CROSS)
+        if not self.accept(K.JOIN):
+            if self.pos != start: raise self.error()
+            return None
+        table = self.table_ref()
+        return Join(table, self.expr() if self.accept(K.ON) else None, left)
 
     def group_by(self) -> tuple[Expr, ...]:
         if not self.accept(K.GROUP): return ()
@@ -277,6 +297,9 @@ class Parser:
 
     def result_column(self) -> ResultColumn | Star:
         if self.accept(T.STAR): return Star()
+        if self.is_word() and self.tokens[self.pos + 1].kind is T.DOT and self.tokens[self.pos + 2].kind is T.STAR:
+            table = self.name(); self.pos += 2
+            return Star(table)
         node = self.expr()
         if self.accept(K.AS) or self.is_word() or self.peek().kind is T.STR: return ResultColumn(node, self.name())
         return ResultColumn(node)

@@ -187,6 +187,39 @@ class AggregateTest(DatabaseTestCase):
         self.assertEqual(database.execute("SELECT count(*) FROM t"), [(6,)])
 
 
+class JoinTest(DatabaseTestCase):
+    setup = [
+        "CREATE TABLE t(a, b)", "INSERT INTO t VALUES (1, 'x'), (2, 'y'), (2, 'z'), (NULL, 'n'), (4, 'w')",
+        "CREATE TABLE u(a, c)", "INSERT INTO u VALUES (1, 10), (2, 20), (2, 21), (3, 30), (NULL, 40)",
+        "CREATE TABLE e(a)",
+    ]
+
+    def test_joins(self):
+        for sql in [
+            "SELECT t.a, b, c FROM t JOIN u ON t.a = u.a", "SELECT t.a, b, c FROM t INNER JOIN u ON t.a = u.a ORDER BY b, c",
+            "SELECT t.b, u.c FROM t, u WHERE t.a = u.a ORDER BY 1, 2", "SELECT count(*) FROM t CROSS JOIN u",
+            "SELECT t.b, u.c FROM t LEFT JOIN u ON t.a = u.a ORDER BY 1, 2",
+            "SELECT t.b, u.c FROM t LEFT OUTER JOIN u ON t.a = u.a",
+            "SELECT t.b, u.c FROM t LEFT JOIN u ON t.a = u.a WHERE u.c IS NULL",
+            "SELECT t.b, u.c FROM t LEFT JOIN u ON t.a = u.a AND u.c > 20",
+            "SELECT x.b, y.b FROM t x JOIN t AS y ON x.a = y.a AND x.b < y.b", "SELECT * FROM t JOIN u ON t.a = u.a",
+            "SELECT t.*, c FROM t JOIN u ON t.a = u.a", "SELECT u.*, b FROM t JOIN u ON t.a = u.a", "SELECT * FROM t JOIN e",
+            "SELECT * FROM t LEFT JOIN e ON 1", "SELECT t.a, count(*), sum(c) FROM t JOIN u ON t.a = u.a GROUP BY t.a",
+            "SELECT count(*), max(c) FROM t LEFT JOIN u ON t.a = u.a", "SELECT t.rowid, u.rowid FROM t JOIN u ON t.a = u.a",
+            "SELECT main.t.a, x.c FROM t JOIN u x ON t.a = x.a", "SELECT b FROM t JOIN u ON t.a = u.a ORDER BY c DESC LIMIT 2",
+            "SELECT t.a + u.a AS s FROM t JOIN u ON t.a = u.a ORDER BY s, t.b",
+            "SELECT t.b FROM t JOIN u ON t.rowid = u.rowid", "SELECT t.b, u.c FROM t, u, e",
+        ]:
+            self.assert_like_sqlite(sql)
+
+    def test_errors(self):
+        for sql in [
+            "SELECT a FROM t JOIN u ON t.a = u.a", "SELECT rowid FROM t JOIN u", "SELECT z.a FROM t JOIN u",
+            "SELECT t.a FROM t x JOIN u",
+            "SELECT * FROM t JOIN nope", "SELECT nope.* FROM t JOIN u", "SELECT t.a FROM t JOIN u ON q = 1",
+        ]:
+            self.assert_like_sqlite(sql)
+
 class LimitTest(DatabaseTestCase):
     def test_limit(self):
         for clause in [

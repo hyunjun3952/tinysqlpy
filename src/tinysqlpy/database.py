@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from typing import Any
 
 from .aggregates import compute
-from .binder import bind, find_call, lift, require_shallow
+from .binder import Scope, bind, find_call, lift, require_shallow
 from .btree import BTree
 from .catalog import build_table, require_supported, schema_row, schema_sql
 from .errors import SQLError, malformed
@@ -42,6 +42,7 @@ from .nodes import (
     Select,
     Star,
     Stmt,
+    TableRef,
     Unary,
     Update,
 )
@@ -154,7 +155,7 @@ def take_keys(table: Table) -> dict[int, set[Value]]:
     return seen
 
 
-def bind_optional(node: Expr | None, table: Table | None, aliases: dict[str, Expr] | None = None) -> Expr | None:
+def bind_optional(node: Expr | None, table: Scope | Table | None, aliases: dict[str, Expr] | None = None) -> Expr | None:
     return None if node is None else bind(node, table, aliases)
 
 
@@ -183,7 +184,9 @@ def ordinal(number: int) -> str:
     return f"{number}{ {1: 'st', 2: 'nd', 3: 'rd'}.get(number % 10, 'th') }"
 
 
-def bind_order(node: Expr, term: int, table: Table | None, results: list[Expr], aliases: dict[str, Expr], clause: str) -> Expr:
+def bind_order(
+    node: Expr, term: int, table: Scope | Table | None, results: list[Expr], aliases: dict[str, Expr], clause: str
+) -> Expr:
     require_shallow(node)
     match node:
         case Collate(operand, name):
@@ -207,6 +210,16 @@ def group_rows(rows: list[Record], keys: list[Expr]) -> list[list[Record]]:
 
 def aggregate_rows(groups: list[list[Record]], calls: list[Call], width: int) -> list[Record]:
     return [(*(group[0] if group else (None,) * width), *(compute(call, group) for call in calls)) for group in groups]
+
+
+def join_rows(rows: list[Record], table: Table, on: Expr | None, left: bool) -> list[Record]:
+    inner = [(rowid, *values) for rowid, values in table.scan()]
+    padding = (None,) * (len(table.columns) + 1)
+    joined: list[Record] = []
+    for row in rows:
+        found = [pair for other in inner if matches(on, pair := (*row, *other))]
+        joined.extend(found or ([(*row, *padding)] if left else []))
+    return joined
 
 
 def sort_rows(rows: list[Record], term: OrderTerm, expr: Expr) -> None:
@@ -435,29 +448,38 @@ class Database:
         table.keys = seen
 
     def select(self, statement: Select) -> Rows:
-        table = None if statement.table is None else self.table(statement.table)
-        if table is None and Star() in statement.columns: raise SQLError("no tables specified")
+        scope = Scope()
+        refs: list[TableRef] = [] if statement.table is None else [statement.table, *(join.table for join in statement.joins)]
+        tables = [self.table(ref.name) for ref in refs]
+        for table, ref in zip(tables, refs, strict=True): scope.add(table, ref.alias)
+        if not tables and Star() in statement.columns: raise SQLError("no tables specified")
         results: list[Expr] = []
         aliases: dict[str, Expr] = {}
         for column in statement.columns:
             match column:
-                case Star() if table is not None: results.extend(map(table.bound, range(len(table.columns))))
+                case Star(qualifier): results.extend(scope.star(qualifier))
                 case ResultColumn(expr, alias):
-                    results.append(bound := bind(expr, table, calls=True))
+                    results.append(bound := bind(expr, scope, calls=True))
                     if alias is not None: aliases.setdefault(fold(alias), bound)
-        where = bind_optional(statement.where, table, aliases)
-        keys = [bind_order(expr, number, table, results, aliases, "GROUP") for number, expr in enumerate(statement.group_by, 1)]
+        ons = [bind_optional(join.on, scope) for join in statement.joins]
+        where = bind_optional(statement.where, scope, aliases)
+        keys = [bind_order(expr, number, scope, results, aliases, "GROUP") for number, expr in enumerate(statement.group_by, 1)]
         if any(map(find_call, keys)): raise SQLError("aggregate functions are not allowed in the GROUP BY clause")
         order = [
-            (term, bind_order(term.expr, number, table, results, aliases, "ORDER"))
+            (term, bind_order(term.expr, number, scope, results, aliases, "ORDER"))
             for number, term in enumerate(statement.order_by, 1)
         ]
         calls: list[Call] = []
-        width = 0 if table is None else len(table.columns) + 1
+        width = scope.width
         results = [lift(result, calls, width) for result in results]
         order = [(term, lift(expr, calls, width)) for term, expr in order]
         limit, offset = bind_optional(statement.limit, None), bind_optional(statement.offset, None)
-        source = [()] if table is None else ((rowid, *values) for rowid, values in table.scan(rowid_key(where, table)))
+        source: list[Record] = [()]
+        if tables:
+            key = None if statement.joins else rowid_key(where, tables[0])
+            source = [(rowid, *values) for rowid, values in tables[0].scan(key)]
+        for join, on, table in zip(statement.joins, ons, tables[1:], strict=True):
+            source = join_rows(source, table, on, join.left)
         rows: list[Record] = [row for row in source if matches(where, row)]
         if calls or keys: rows = aggregate_rows(group_rows(rows, keys), calls, width)
         for term, expr in reversed(order): sort_rows(rows, term, expr)
