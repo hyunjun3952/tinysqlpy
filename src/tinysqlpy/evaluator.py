@@ -3,6 +3,7 @@ import operator
 import re
 from collections.abc import Callable
 from decimal import Decimal
+from functools import partial
 from typing import Any
 
 from .errors import SQLError
@@ -134,16 +135,38 @@ def unary(op: K | T, value: Value) -> Value:
     return arithmetic(T.MINUS, 0, value)
 
 
-def binary(op: K | T, left: Value, right: Value) -> Value:
-    if op is K.IS: return int(sort_key(left) == sort_key(right))
-    if op in (K.AND, K.OR): return logic(op, left, right)
-    if left is None or right is None: return None
-    if comparison := COMPARISONS.get(op): return int(comparison(sort_key(left), sort_key(right)))
-    if op is T.CONCAT: return decode_text(encode_text(as_text(left)) + encode_text(as_text(right)))
-    if op is T.PERCENT: return remainder(left, right)
-    if op in ARITHMETIC: return arithmetic(op, left, right)
-    if op in BITWISE: return bitwise(op, to_int(left), to_int(right))
-    raise SQLError(f"unsupported operator: {op.name}")
+def same(left: Value, right: Value) -> int: return int(sort_key(left) == sort_key(right))
+
+
+def compared(comparison: Callable[[Any, Any], Any], left: Value, right: Value) -> int:
+    return int(comparison(sort_key(left), sort_key(right)))
+
+
+def concat(left: Value, right: Value) -> str: return decode_text(encode_text(as_text(left)) + encode_text(as_text(right)))
+
+
+def bitwise_values(op: T, left: Value, right: Value) -> int: return bitwise(op, to_int(left), to_int(right))
+
+
+def skip_null(run: Callable[[Any, Any], Value]) -> Callable[[Value, Value], Value]:
+    return lambda left, right: None if left is None or right is None else run(left, right)
+
+
+OPERATIONS: dict[K | T, Callable[[Value, Value], Value]] = {
+    K.IS: same, K.AND: partial(logic, K.AND), K.OR: partial(logic, K.OR),
+    **{op: skip_null(partial(compared, comparison)) for op, comparison in COMPARISONS.items()},
+    T.CONCAT: skip_null(concat), T.PERCENT: skip_null(remainder),
+    **{op: skip_null(partial(arithmetic, op)) for op in ARITHMETIC},
+    **{op: skip_null(partial(bitwise_values, op)) for op in BITWISE},
+}
+
+
+def operation(op: K | T) -> Callable[[Value, Value], Value]:
+    if (run := OPERATIONS.get(op)) is None: raise SQLError(f"unsupported operator: {op.name}")
+    return run
+
+
+def binary(op: K | T, left: Value, right: Value) -> Value: return operation(op)(left, right)
 
 
 def column_affinity(type_name: str | None) -> Affinity:
@@ -288,8 +311,8 @@ def make(node: Expr) -> Callable[[Record], Value]:
             rules, run_left, run_right = binary_rules(node), build(left), build(right)
             return lambda row: compare(op, run_left(row), run_right(row), rules)
         case Binary(op, left, right):
-            run_left, run_right = build(left), build(right)
-            return lambda row: binary(op, run_left(row), run_right(row))
+            run, run_left, run_right = operation(op), build(left), build(right)
+            return lambda row: run(run_left(row), run_right(row))
         case _: return lambda row: walk(node, row)
 
 
