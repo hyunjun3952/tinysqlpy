@@ -11,7 +11,10 @@ CREATE = "CREATE TABLE t(id INTEGER PRIMARY KEY, name TEXT, score INTEGER)"
 LOOKUPS = 100
 
 
-def values(number: int) -> str: return f"({number}, 'name{number * 7919 % 100003:06d}', {number % 100})"
+def name(number: int) -> str: return f"name{number * 7919 % 100003:06d}"
+
+
+def values(number: int) -> str: return f"({number}, '{name(number)}', {number % 100})"
 
 
 def run(db: Database, statements: Iterable[str]) -> None:
@@ -60,6 +63,28 @@ def suite(path: str | None, rows: int) -> dict[str, float]:
     require_count(db, rows - LOOKUPS)
     times["delete all"] = timed(lambda: db.execute("DELETE FROM t"))
     require_count(db, 0)
+    times["insert in transaction"] = timed(lambda: run(db, ["BEGIN", *inserts]))
+    times["commit all"] = timed(lambda: db.execute("COMMIT"))
+    require_count(db, rows)
+    db.execute("CREATE TABLE u(id INTEGER PRIMARY KEY, score INTEGER)")
+    db.execute(f"INSERT INTO u VALUES {', '.join(f'({number}, {number - 1})' for number in range(1, 101))}")
+    by_name = [f"SELECT * FROM t WHERE name = '{name(key)}'" for key in keys]
+    join = "SELECT t.id, u.id FROM u JOIN t ON t.score = u.score"
+    narrow = sum(number % 100 >= 98 for number in range(1, rows + 1))
+    wide = sum(number % 100 >= 2 for number in range(1, rows + 1))
+    times[f"select by name x{LOOKUPS}"] = timed(lambda: [query(db, sql, 1) for sql in by_name])
+    times["join on score"] = timed(lambda: query(db, join, rows))
+    times["create index"] = timed(lambda: db.execute("CREATE INDEX t_name ON t(name)"))
+    times[f"select by name idx x{LOOKUPS}"] = timed(lambda: [query(db, sql, 1) for sql in by_name])
+    db.execute("CREATE INDEX t_score ON t(score)")
+    times["join on score idx"] = timed(lambda: query(db, join, rows))
+    times["range narrow idx"] = timed(lambda: query(db, "SELECT * FROM t WHERE score >= 98", narrow))
+    times["range wide idx"] = timed(lambda: query(db, "SELECT * FROM t WHERE score >= 2", wide))
+    times["aggregate"] = timed(lambda: query(db, "SELECT count(*), sum(score), avg(score), min(score), max(score) FROM t", 1))
+    times["group by few"] = timed(lambda: query(db, "SELECT score, count(*) FROM t GROUP BY score", 100))
+    times["group by many"] = timed(lambda: query(db, "SELECT name, count(*) FROM t GROUP BY name", rows))
+    run(db, ["BEGIN", "UPDATE t SET name = 'changed' WHERE id = 1"])
+    times["commit one row"] = timed(lambda: db.execute("COMMIT"))
     db.close()
     return times
 
