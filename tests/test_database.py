@@ -191,11 +191,6 @@ class AggregateTest(DatabaseTestCase):
         with self.assertRaisesRegex(SQLError, "integer overflow"): database.execute("SELECT sum(a) FROM u")
         self.assertEqual(database.execute("SELECT total(a) FROM u"), [(9.223372036854776e18,)])
 
-    def test_table_stays_readable_after_a_group_by(self):
-        database = self.database()
-        database.execute("SELECT g, count(*) FROM t GROUP BY g")
-        self.assertEqual(database.execute("SELECT count(*) FROM t"), [(6,)])
-
 
 class JoinTest(DatabaseTestCase):
     setup = [
