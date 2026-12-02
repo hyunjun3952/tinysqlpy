@@ -8,10 +8,10 @@ from operator import sub
 from typing import Any
 
 from .btree import MAX_DEPTH, visit
-from .errors import malformed
+from .errors import SQLError, malformed
 from .evaluator import collate, sort_key
 from .pager import Pager
-from .record import decode_record, encode_varint, read_varint
+from .record import decode_record, encode_record, encode_varint, read_varint
 from .values import Record
 
 INTERIOR, LEAF = 2, 10
@@ -263,3 +263,29 @@ class IndexTree:
         left, separators = self.split(Node(node.cells[:middle], node.children[:middle + 1]))
         right, others = self.split(Node(node.cells[middle + 1:], node.children[middle + 1:]))
         return [*left, *right], [*separators, node.cells[middle], *others]
+
+
+class Index:
+    def __init__(self, name: str, label: str, positions: tuple[int, ...], tree: IndexTree, unique: bool) -> None:
+        self.name, self.label, self.positions, self.tree, self.unique = name, label, positions, tree, unique
+
+    def key(self, values: Record) -> Record: return tuple(values[position] for position in self.positions)
+
+    def payload(self, rowid: int, values: Record) -> bytes: return encode_record((*self.key(values), rowid))
+
+    def check(self, values: Record) -> None:
+        if not self.unique or None in (key := self.key(values)): return
+        if next(self.tree.seek(key), None) is not None: raise SQLError(f"UNIQUE constraint failed: {self.label}")
+
+    def insert(self, rowid: int, values: Record) -> None:
+        self.check(values)
+        self.tree.apply([], [self.payload(rowid, values)])
+
+    def remove(self, rows: Iterable[tuple[int, Record]]) -> None:
+        self.tree.apply([self.payload(rowid, values) for rowid, values in rows], [])
+
+    def replace(self, rowid: int, old: Record, new_rowid: int, new: Record) -> None:
+        if (removed := self.payload(rowid, old)) == (added := self.payload(new_rowid, new)): return
+        self.tree.apply([removed], [])
+        self.check(new)
+        self.tree.apply([], [added])

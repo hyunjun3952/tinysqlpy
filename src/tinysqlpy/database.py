@@ -8,7 +8,7 @@ from typing import Any
 from .aggregates import compute
 from .binder import Scope, bind, find_call, lift, require_shallow
 from .btree import BTree
-from .catalog import build_table, require_supported, schema_row, schema_sql
+from .catalog import build_index, build_table, index_sql, require_supported, schema_row, schema_sql
 from .errors import SQLError, malformed
 from .evaluator import (
     apply_affinity,
@@ -20,6 +20,7 @@ from .evaluator import (
     sort_key,
     truth,
 )
+from .index import Index, IndexTree
 from .keywords import Keyword as K
 from .nodes import (
     Affinity,
@@ -319,7 +320,8 @@ class Database:
         match statement:
             case CreateTable(): self.create_table(statement, sql); return None
             case DropTable(): self.drop_table(statement); return None
-            case CreateIndex() | DropIndex(): raise SQLError("CREATE INDEX is not supported yet")
+            case CreateIndex(): self.create_index(statement, sql); return None
+            case DropIndex(): self.drop_index(statement); return None
             case Insert(): self.insert(statement); return None
             case Update(): self.update(statement); return None
             case Delete(): self.delete(statement); return None
@@ -340,7 +342,7 @@ class Database:
         rows = [schema_row(payload) for _, payload in self.schema().scan()]
         roots = [root for kind, _, _, root, _ in rows if kind in ("table", "index") and root]
         if len(set(roots)) != len(roots): raise malformed()
-        guarded = {fold(owner) for kind, _, owner, _, _ in rows if kind in ("index", "trigger")}
+        guarded = {fold(owner) for kind, _, owner, _, _ in rows if kind == "trigger"}
         self.tables.clear(); self.unsupported.clear()
         self.other_names = {fold(name): kind for kind, name, _, _, _ in rows if kind in ("index", "view")}
         for kind, name, _, root, sql in rows:
@@ -348,8 +350,20 @@ class Database:
             key = fold(name)
             try: table = self.load_table(root, sql)
             except SQLError as error: self.unsupported[key] = f"unsupported table {name}: {error}"
-            else: self.tables[key] = table; table.read_only = key in guarded
+            else: self.tables[key] = table
+        for kind, _, owner, root, sql in rows:
+            if kind != "index" or (table := self.tables.get(key := fold(owner))) is None: continue
+            try: table.indexes.append(self.load_index(table, root, sql))
+            except SQLError: guarded.add(key)
+        for key in guarded:
+            if key in self.tables: self.tables[key].read_only = True
         self.stale = False
+
+    def load_index(self, table: Table, root: Value, sql: Value) -> Index:
+        if not isinstance(sql, str) or not isinstance(statement := parse_stmt(sql), CreateIndex):
+            raise SQLError("unsupported index")
+        if not isinstance(root, int) or root < 2: raise malformed()
+        return build_index(statement, table, lambda order: IndexTree(self.pager, root, order))
 
     def load_table(self, root: Value, sql: Value) -> Table:
         if not isinstance(sql, str) or not isinstance(statement := parse_stmt(sql), CreateTable): raise malformed()
@@ -362,7 +376,7 @@ class Database:
 
     def writable(self, name: str) -> Table:
         if not (table := self.table(name)).read_only: return table
-        raise SQLError(f"cannot modify {table.name}: indexes and triggers are not supported yet")
+        raise SQLError(f"cannot modify {table.name}: its triggers and indexes are not supported yet")
 
     def create_table(self, statement: CreateTable, sql: str) -> None:
         if (key := fold(statement.name)).startswith("sqlite_"):
@@ -390,11 +404,53 @@ class Database:
         if key.startswith("sqlite_"): raise SQLError(f"table {table.name} may not be dropped")
         schema = self.schema()
         for rowid, payload in list(schema.scan()):
-            kind, name, *_ = schema_row(payload)
-            if kind == "table" and fold(name) == key: schema.delete(rowid)
+            kind, name, owner, *_ = schema_row(payload)
+            if (kind == "table" and fold(name) == key) or (kind == "index" and fold(owner) == key): schema.delete(rowid)
+        for index in table.indexes:
+            index.tree.destroy()
+            del self.other_names[fold(index.name)]
         table.tree.destroy()
         self.pager.set_header(SCHEMA_COOKIE, self.pager.header(SCHEMA_COOKIE) + 1)
         del self.tables[key]
+
+    def create_index(self, statement: CreateIndex, sql: str) -> None:
+        if fold(statement.table) not in self.tables and fold(statement.table) not in self.unsupported:
+            raise SQLError(f"no such table: main.{statement.table}")
+        table = self.writable(statement.table)
+        if (key := fold(statement.name)).startswith("sqlite_"):
+            raise SQLError(f"object name reserved for internal use: {statement.name}")
+        if kind := self.other_names.get(key) or ("table" if key in self.tables or key in self.unsupported else None):
+            if statement.if_not_exists and kind == "index": return
+            if kind == "index": raise SQLError(f"index {statement.name} already exists")
+            raise SQLError(f"there is already a {kind} named {statement.name}")
+        index = build_index(statement, table, lambda order: IndexTree.create(self.pager, order))
+        for rowid, values in table.scan(): index.insert(rowid, values)
+        row = ("index", statement.name, table.name, index.tree.root, index_sql(sql, statement))
+        schema = self.schema()
+        schema.put(max((rowid for rowid, _ in schema.scan()), default=0) + 1, encode_record(row))
+        self.pager.set_header(SCHEMA_COOKIE, self.pager.header(SCHEMA_COOKIE) + 1)
+        table.indexes.append(index)
+        self.other_names[key] = "index"
+
+    def drop_index(self, statement: DropIndex) -> None:
+        if self.other_names.get(key := fold(statement.name)) != "index":
+            if statement.if_exists: return
+            raise SQLError(f"no such index: {statement.name}")
+        owned = ((table, index) for table in self.tables.values() for index in table.indexes if fold(index.name) == key)
+        if (found := next(owned, None)) is None:
+            if key.startswith("sqlite_autoindex_"):
+                raise SQLError("index associated with UNIQUE or PRIMARY KEY constraint cannot be dropped")
+            raise SQLError(f"cannot drop index {statement.name}: not supported yet")
+        table, index = found
+        self.writable(table.name)
+        schema = self.schema()
+        for rowid, payload in list(schema.scan()):
+            kind, name, *_ = schema_row(payload)
+            if kind == "index" and fold(name) == key: schema.delete(rowid)
+        index.tree.destroy()
+        self.pager.set_header(SCHEMA_COOKIE, self.pager.header(SCHEMA_COOKIE) + 1)
+        table.indexes.remove(index)
+        del self.other_names[key]
 
     def insert(self, statement: Insert) -> None:
         table = self.writable(statement.table)
@@ -416,6 +472,8 @@ class Database:
             if rowid in table or rowid in rows: raise rowid_error(table)
             add_keys(table, seen, values)
             rows[rowid] = values; last = rowid if last is None else max(last, rowid)
+        for index in table.indexes:
+            for rowid, values in rows.items(): index.insert(rowid, values)
         table.insert(rows)
         table.keys = seen
 
@@ -436,6 +494,7 @@ class Database:
             if new_id in rowids: raise rowid_error(table)
             add_keys(table, seen, values)
             rowids.add(new_id); updated[new_id] = values
+            for index in table.indexes: index.replace(rowid, old, new_id, values)
         table.delete(matched.keys() - updated); table.insert(updated)
         table.keys = seen
 
@@ -446,6 +505,7 @@ class Database:
         matched = {rowid: values for rowid, values in rows if matches(where, (rowid, *values))}
         seen, table.keys = table.keys, None
         table.delete(matched)
+        for index in table.indexes: index.remove(matched.items())
         if seen is None: return
         for values in matched.values(): remove_keys(table, seen, values)
         table.keys = seen
