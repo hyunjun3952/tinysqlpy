@@ -1417,7 +1417,10 @@ class FileIndexTest(FileTestCase):
     def test_failed_statements_leave_indexes_intact(self):
         setup = ["CREATE TABLE t(a, b)", "CREATE UNIQUE INDEX u ON t(b)", "INSERT INTO t VALUES (1, 1), (2, 2)"]
         database = self.file_database(setup)
-        for sql in ["INSERT INTO t VALUES (3, 3), (4, 1)", "UPDATE t SET b = 1", "UPDATE t SET b = b + 1"]:
+        for sql in [
+            "INSERT INTO t VALUES (3, 3), (4, 1)", "INSERT INTO t VALUES (3, 5), (4, 5)",
+            "UPDATE t SET b = 1", "UPDATE t SET b = b + 1",
+        ]:
             with self.subTest(sql=sql), self.assertRaisesRegex(SQLError, "UNIQUE constraint failed: t.b"): database.execute(sql)
         self.assert_file(database, ["SELECT * FROM t"])
 
@@ -1452,6 +1455,42 @@ class UniqueIndexTest(DatabaseTestCase):
             "SELECT rowid FROM t WHERE b = 'Z' COLLATE nocase",
         ]:
             self.assert_like_sqlite(sql)
+
+
+class UniqueBatchTest(DatabaseTestCase):
+    setup = [
+        "CREATE TABLE t(a, b TEXT COLLATE nocase, c INTEGER PRIMARY KEY)", "CREATE UNIQUE INDEX ua ON t(a DESC)",
+        "CREATE UNIQUE INDEX ub ON t(b)",
+        "INSERT INTO t VALUES (1, 'x', 1), (2, 'y', 2), (3, 'z', 3), (NULL, 'w', 4), (NULL, 'v', 5)",
+    ]
+
+    def test_statements(self):
+        for sql in [
+            "INSERT INTO t VALUES (9, 'q', 6), (9, 'r', 7)", "INSERT INTO t VALUES (8, 'q', 6), (7, 'Q', 7)",
+            "INSERT INTO t VALUES (8, 'q', 6), (7, 'p', 7), (8.0, 'o', 8)", "INSERT INTO t VALUES (NULL, 'p', 6), (NULL, 'o', 7)",
+            "INSERT INTO t VALUES (1, 'q', 6), (7, 'r', 7)", "UPDATE t SET a = a + 1 WHERE a IS NOT NULL",
+            "UPDATE t SET a = a - 1 WHERE a IS NOT NULL", "UPDATE t SET c = c + 100", "UPDATE t SET c = c + 100, a = a + 10",
+            "UPDATE t SET b = 'x' WHERE c = 2", "UPDATE t SET b = 'X' WHERE c > 1", "UPDATE t SET a = NULL", "UPDATE t SET a = 5",
+            "DELETE FROM t", "DELETE FROM t WHERE c % 2 = 1", "DELETE FROM t WHERE a = 2", "SELECT c FROM t WHERE a = 2",
+            "SELECT c FROM t WHERE b = 'X'",
+        ]:
+            self.assert_like_sqlite(sql)
+
+    def test_failed_statements_leave_lookups_intact(self):
+        database = self.database()
+        for sql in ["INSERT INTO t VALUES (9, 'q', 6), (9, 'r', 7)", "UPDATE t SET a = a + 1 WHERE a IS NOT NULL"]:
+            with self.subTest(sql=sql), self.assertRaisesRegex(SQLError, "UNIQUE constraint failed: t.a"): database.execute(sql)
+        self.assertEqual(database.execute("SELECT c FROM t WHERE a = 2"), [(2,)])
+        self.assertEqual(database.execute("SELECT c FROM t WHERE a = 9"), [])
+        database.execute("INSERT INTO t VALUES (9, 'q', 6)")
+        self.assertEqual(database.execute("SELECT c FROM t WHERE a = 9"), [(6,)])
+
+    def test_unique_index_on_existing_rows(self):
+        database = self.database(["CREATE TABLE t(a, b)", "INSERT INTO t VALUES (1, 1), (1, 2), (NULL, 3), (NULL, 4)"])
+        with self.assertRaisesRegex(SQLError, "UNIQUE constraint failed: t.a"): database.execute("CREATE UNIQUE INDEX ua ON t(a)")
+        database.execute("DELETE FROM t WHERE b = 2")
+        database.execute("CREATE UNIQUE INDEX ua ON t(a)")
+        with self.assertRaisesRegex(SQLError, "UNIQUE constraint failed: t.a"): database.execute("INSERT INTO t VALUES (1, 5)")
 
 
 class FileUniqueTest(FileTestCase):

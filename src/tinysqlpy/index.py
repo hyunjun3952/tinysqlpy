@@ -1,6 +1,7 @@
 import struct
 from bisect import bisect_left
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Generator, Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import total_ordering
 from itertools import accumulate
@@ -27,6 +28,8 @@ class Descending:
     def __eq__(self, other: object) -> bool: return isinstance(other, Descending) and self.key == other.key
 
     def __lt__(self, other: "Descending") -> bool: return other.key < self.key
+
+    def __hash__(self) -> int: return hash(self.key)
 
 
 class Order:
@@ -268,6 +271,10 @@ class IndexTree:
 class Index:
     def __init__(self, name: str, label: str, positions: tuple[int, ...], tree: IndexTree, unique: bool) -> None:
         self.name, self.label, self.positions, self.tree, self.unique = name, label, positions, tree, unique
+        self.removed: list[bytes] = []
+        self.added: list[bytes] = []
+        self.gone: set[bytes] = set()
+        self.taken: set[Key] = set()
 
     def key(self, values: Record) -> Record: return tuple(values[position] for position in self.positions)
 
@@ -275,17 +282,37 @@ class Index:
 
     def check(self, values: Record) -> None:
         if not self.unique or None in (key := self.key(values)): return
-        if next(self.tree.seek(key), None) is not None: raise SQLError(f"UNIQUE constraint failed: {self.label}")
+        if self.tree.order.key(key) in self.taken or any(payload not in self.gone for payload in self.tree.seek(key)):
+            raise SQLError(f"UNIQUE constraint failed: {self.label}")
 
-    def insert(self, rowid: int, values: Record) -> None:
+    def add(self, rowid: int, values: Record) -> None:
         self.check(values)
-        self.tree.apply([], [self.payload(rowid, values)])
+        self.added.append(self.payload(rowid, values))
+        if self.unique and None not in (key := self.key(values)): self.taken.add(self.tree.order.key(key))
 
     def remove(self, rows: Iterable[tuple[int, Record]]) -> None:
-        self.tree.apply([self.payload(rowid, values) for rowid, values in rows], [])
+        for rowid, values in rows: self.drop(self.payload(rowid, values))
+
+    def drop(self, payload: bytes) -> None:
+        self.removed.append(payload)
+        self.gone.add(payload)
 
     def replace(self, rowid: int, old: Record, new_rowid: int, new: Record) -> None:
-        if (removed := self.payload(rowid, old)) == (added := self.payload(new_rowid, new)): return
-        self.tree.apply([removed], [])
-        self.check(new)
-        self.tree.apply([], [added])
+        if (removed := self.payload(rowid, old)) == self.payload(new_rowid, new): return
+        self.drop(removed)
+        self.add(new_rowid, new)
+
+    def flush(self) -> None: self.tree.apply(self.removed, self.added)
+
+    def discard(self) -> None:
+        self.removed.clear(); self.added.clear(); self.gone.clear(); self.taken.clear()
+
+
+@contextmanager
+def staged(indexes: Iterable[Index]) -> Generator[None]:
+    indexes = list(indexes)
+    try:
+        yield
+        for index in indexes: index.flush()
+    finally:
+        for index in indexes: index.discard()
