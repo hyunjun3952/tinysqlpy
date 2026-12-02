@@ -12,7 +12,7 @@
 - Wrap each case in `subTest`.
 - Assert the error message, not only its type.
 - Compare rows with `sqlite3`, types included.
-- Check written files with `PRAGMA integrity_check`.
+- Run `integrity_check` on valid SQLite files.
 - Count `Table.scan` calls to prove index use.
 - Test that a failed statement changes nothing.
 - Clean up temp files with `addCleanup`.
