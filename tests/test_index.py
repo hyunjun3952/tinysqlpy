@@ -85,6 +85,19 @@ class ModelTest(unittest.TestCase):
         other.apply([], model)
         self.assertLessEqual(pager.size, size + 8)
 
+    def test_few_pages_written(self):
+        for count, width, changed, limit in [(3000, 4, 1, 4), (3000, 4, 10, 25), (400, 400, 1, 6), (2000, 30, 5, 20)]:
+            with self.subTest(count=count, width=width, changed=changed):
+                rng = random.Random(count + changed)
+                pager = memory_pager()
+                tree = IndexTree.create(pager, PLAIN)
+                model = make_payloads(rng, count, width)
+                tree.apply([], model)
+                pager.commit()
+                removed = rng.sample(sorted(model), changed)
+                tree.apply(removed, make_payloads(rng, changed, width, count + 1))
+                self.assertLessEqual(len(pager.dirty), limit)
+
 
 class SqliteTest(unittest.TestCase):
     def check(self, index_sql, order):
