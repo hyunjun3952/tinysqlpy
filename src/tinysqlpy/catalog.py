@@ -1,11 +1,13 @@
+from collections.abc import Callable
 from graphlib import CycleError, TopologicalSorter
 
 from .binder import bind, column_positions, is_constant, is_qualified, require_runnable, require_shallow
 from .btree import BTree
 from .errors import SQLError, malformed
-from .evaluator import apply_affinity, evaluate, fold
+from .evaluator import apply_affinity, evaluate, find_collation, fold
+from .index import Index, IndexTree, Order
 from .lexer import Lexer
-from .nodes import ColumnDef, CreateTable, Expr, Literal
+from .nodes import ColumnDef, CreateIndex, CreateTable, Expr, Literal
 from .record import decode_record
 from .table import ROWID, Table
 from .tokens import TokenKind as T
@@ -51,6 +53,26 @@ def schema_sql(sql: str, statement: CreateTable) -> str:
     first = tokens[5 if statement.if_not_exists else 2]
     last = tokens[-3] if tokens[-2].kind is T.SEMICOLON else tokens[-2]
     return f"CREATE TABLE {sql[first.start:last.end]}"
+
+
+def index_sql(sql: str, statement: CreateIndex) -> str:
+    tokens = Lexer(sql).tokenize()
+    first = tokens[(5 if statement.if_not_exists else 2) + statement.unique]
+    last = tokens[-3] if tokens[-2].kind is T.SEMICOLON else tokens[-2]
+    return f"CREATE {'UNIQUE ' if statement.unique else ''}INDEX {sql[first.start:last.end]}"
+
+
+def build_index(statement: CreateIndex, table: Table, open_tree: Callable[[Order], IndexTree]) -> Index:
+    positions: list[int] = []
+    collations: list[str] = []
+    for column in statement.columns:
+        if (position := table.position(column.name)) is None:
+            raise SQLError(f"no such column: {column.name}")
+        positions.append(position)
+        collations.append(table.collations[position] if column.collation is None else find_collation(column.collation))
+    tree = open_tree(Order(collations, [column.descending for column in statement.columns]))
+    label = ", ".join(f"{table.name}.{table.columns[position].name}" for position in positions)
+    return Index(statement.name, label, tuple(positions), tree, statement.unique)
 
 
 def schema_row(payload: bytes) -> tuple[str, str, str, Value, Value]:

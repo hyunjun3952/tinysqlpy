@@ -220,6 +220,35 @@ class JoinTest(DatabaseTestCase):
         ]:
             self.assert_like_sqlite(sql)
 
+class IndexTest(DatabaseTestCase):
+    setup = [
+        "CREATE TABLE t(a, b TEXT COLLATE nocase, c)",
+        "INSERT INTO t VALUES (1, 'x', 10), (2, 'Y', 20), (2, 'z', 30), (NULL, 'n', 40), (NULL, 'n', 50), (4, 'w', 60)",
+        "CREATE INDEX ia ON t(a)", "CREATE UNIQUE INDEX ub ON t(c)", "CREATE UNIQUE INDEX uab ON t(a, b)",
+    ]
+
+    def test_writes(self):
+        for sql in [
+            "INSERT INTO t VALUES (1, 'X', 99)", "INSERT INTO t VALUES (9, 'q', 10)", "INSERT INTO t VALUES (NULL, 'n', 70)",
+            "INSERT INTO t VALUES (5, 'a', 80), (5, 'A', 81)", "INSERT INTO t VALUES (5, 'a', 80), (6, 'A', 80)",
+            "UPDATE t SET c = 20 WHERE c = 10", "UPDATE t SET c = c + 1", "UPDATE t SET c = c + 10",
+            "UPDATE t SET a = 7 WHERE b = 'n'",
+            "UPDATE t SET b = 'Z' WHERE c = 20", "UPDATE t SET b = 'X' WHERE c = 30", "UPDATE t SET rowid = rowid + 10",
+            "DELETE FROM t WHERE a = 2", "DELETE FROM t", "DELETE FROM t WHERE c > 100",
+        ]:
+            self.assert_like_sqlite(sql)
+
+    def test_statements(self):
+        for sql in [
+            "CREATE UNIQUE INDEX x ON t(a)", "CREATE INDEX ia ON t(b)", "CREATE INDEX IF NOT EXISTS ia ON t(b)",
+            "CREATE INDEX t ON t(b)",
+            "CREATE INDEX x ON nope(a)", "CREATE INDEX x ON t(zz)", "CREATE INDEX x ON t(b DESC, c COLLATE nocase)",
+            "CREATE INDEX x ON t(b COLLATE nope)", "CREATE INDEX sqlite_x ON t(a)", "CREATE UNIQUE INDEX x ON t(b, c)",
+            "DROP INDEX ia", "DROP INDEX nope", "DROP INDEX IF EXISTS nope", "DROP INDEX IA",
+        ]:
+            self.assert_like_sqlite(sql)
+
+
 class LimitTest(DatabaseTestCase):
     def test_limit(self):
         for clause in [
@@ -877,14 +906,14 @@ class SqliteFileTest(FileTestCase):
             database.execute(sql)
         self.assert_file(database, queries)
 
-    def test_indexed_tables_are_read_only(self):
+    def test_tables_with_automatic_indexes_and_triggers_are_read_only(self):
         self.sqlite(
-            "CREATE TABLE indexed(a)", "CREATE INDEX i ON indexed(a)", "CREATE TABLE keyed(a UNIQUE)",
+            "CREATE TABLE keyed(a UNIQUE)",
             "CREATE TABLE watched(a)", "CREATE TRIGGER g AFTER INSERT ON watched BEGIN SELECT 1; END",
-            "CREATE TABLE free(a)", "INSERT INTO indexed VALUES (2), (1)", "INSERT INTO keyed VALUES (1)",
+            "CREATE TABLE free(a)", "INSERT INTO keyed VALUES (1)",
         )
         database = self.file_database(["INSERT INTO free VALUES (1)"])
-        for table in ("indexed", "keyed", "watched"):
+        for table in ("keyed", "watched"):
             self.assert_file(database, [f"SELECT * FROM {table}"])
             for sql in [
                 f"INSERT INTO {table} VALUES (3)", f"UPDATE {table} SET a = 3", f"DELETE FROM {table}", f"DROP TABLE {table}",
@@ -1289,3 +1318,44 @@ class DropTableTest(DatabaseTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FileIndexTest(FileTestCase):
+    def test_indexes_in_files(self):
+        sizes = [3, 40, 700, 2500]
+        database = self.file_database([
+            "CREATE TABLE t(a INTEGER, b TEXT COLLATE nocase, c)", "CREATE INDEX ia ON t(a, b DESC)",
+            *(f"INSERT INTO t VALUES ({n % 17}, '{'xYz'[n % 3] * sizes[n % 4]}{n}', {n})" for n in range(300)),
+            "CREATE UNIQUE INDEX uc ON t(c)", "CREATE INDEX ib ON t(b COLLATE rtrim)",
+            "UPDATE t SET a = a + 1 WHERE c % 3 = 0", "DELETE FROM t WHERE c % 5 = 0", "UPDATE t SET c = c + 1000 WHERE a = 4",
+        ])
+        self.assert_file(database, ["SELECT count(*), sum(a), sum(c) FROM t"])
+        self.assertEqual(self.sqlite("SELECT name, tbl_name, sql FROM sqlite_schema ORDER BY name"), [[
+            ("ia", "t", "CREATE INDEX ia ON t(a, b DESC)"), ("ib", "t", "CREATE INDEX ib ON t(b COLLATE rtrim)"),
+            ("t", "t", "CREATE TABLE t(a INTEGER, b TEXT COLLATE nocase, c)"), ("uc", "t", "CREATE UNIQUE INDEX uc ON t(c)"),
+        ]])
+        database.execute("DROP INDEX ia")
+        self.assert_file(database, ["SELECT count(*) FROM t"])
+        self.assertEqual(self.sqlite("SELECT name FROM sqlite_schema ORDER BY name"), [[("ib",), ("t",), ("uc",)]])
+        database.execute("DROP TABLE t")
+        self.assert_file(database, ["SELECT 1"])
+        self.assertEqual(self.sqlite("SELECT name FROM sqlite_schema"), [[]])
+
+    def test_indexes_from_sqlite_files(self):
+        self.sqlite(
+            "PRAGMA page_size=1024", "CREATE TABLE t(a, b)", "CREATE INDEX i ON t(a, b)", "CREATE UNIQUE INDEX u ON t(b)",
+            *(f"INSERT INTO t VALUES ({n % 9}, '{'k' * (n % 400)}{n}')" for n in range(400)),
+        )
+        database = self.file_database(["INSERT INTO t VALUES (1, 'new')", "UPDATE t SET a = 3 WHERE a = 4"])
+        database.execute("DELETE FROM t WHERE a = 5")
+        self.assert_file(database, ["SELECT count(*), sum(a) FROM t"])
+        with self.assertRaisesRegex(SQLError, "UNIQUE constraint failed: t.b"):
+            database.execute("INSERT INTO t VALUES (0, 'new')")
+        self.assert_file(database, ["SELECT count(*) FROM t"])
+
+    def test_failed_statements_leave_indexes_intact(self):
+        setup = ["CREATE TABLE t(a, b)", "CREATE UNIQUE INDEX u ON t(b)", "INSERT INTO t VALUES (1, 1), (2, 2)"]
+        database = self.file_database(setup)
+        for sql in ["INSERT INTO t VALUES (3, 3), (4, 1)", "UPDATE t SET b = 1", "UPDATE t SET b = b + 1"]:
+            with self.subTest(sql=sql), self.assertRaisesRegex(SQLError, "UNIQUE constraint failed: t.b"): database.execute(sql)
+        self.assert_file(database, ["SELECT * FROM t"])
