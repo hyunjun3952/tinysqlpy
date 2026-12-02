@@ -2,7 +2,7 @@
 
 ## Working rules
 
-- Follow the code rules in `.claude/rules/code-convention.md`. They load automatically.
+- Follow `.claude/rules/code-convention.md` for code and `.claude/rules/testing.md` for tests and workflow. Both load automatically.
 - Do only what was asked.
 - When a task is finished and its checks pass, commit and push without asking. Any other git operation that changes the repository or the remote needs explicit request or approval.
 - Never run `git reset`, `git rebase`, `git commit --amend`, `git checkout` on a commit, or any command that moves `HEAD` or rewrites commits unless the user asks for it by name. Never chain a commit with a reset or hide the output of `git commit`. After every commit, read `git log --oneline -3` and `git status --short`.

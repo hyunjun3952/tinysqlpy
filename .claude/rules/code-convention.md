@@ -38,13 +38,3 @@
 
 - Raise `SQLError` with SQLite's message wording.
 - Raise `SQLError` for damaged file contents.
-- Match error text in tests.
-
-## Tests
-
-- Write tests yourself, in the existing style.
-- Use `unittest.TestCase` classes run by pytest.
-- Make tests table-driven, several cases per line.
-- Use `subTest` for each case.
-- Extend `LexerTestCase` for lexer tests.
-- Compare with the `sqlite3` module where possible.
