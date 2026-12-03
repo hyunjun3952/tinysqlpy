@@ -193,10 +193,11 @@ def group_rows(rows: list[Record], keys: list[Expr]) -> list[list[Record]]:
 
 
 def aggregate_rows(groups: list[list[Record]], keys: list[Expr], calls: list[Call], width: int) -> list[Record]:
-    return [
-        (*representative(group, calls, width), *(evaluate(key, group[0]) for key in keys), *(compute(c, group) for c in calls))
-        for group in groups
-    ]
+    rows: list[Record] = []
+    for group in groups:
+        row = representative(group, calls, width)
+        rows.append((*row, *(evaluate(key, row) for key in keys), *(compute(c, group) for c in calls)))
+    return rows
 
 
 def join_rows(rows: list[Record], table: Table, offset: int, on: Expr | None, left: bool) -> list[Record]:
