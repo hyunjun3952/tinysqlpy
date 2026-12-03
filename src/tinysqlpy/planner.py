@@ -2,7 +2,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 
 from .binder import children
-from .evaluator import NUMERIC_AFFINITIES, apply_affinity, comparison_rules, evaluate
+from .evaluator import NUMERIC_AFFINITIES, apply_affinity, comparison_rules, convert, evaluate
 from .index import Index
 from .keywords import Keyword as K
 from .nodes import Affinity, Binary, BoundColumn, Expr
@@ -47,6 +47,25 @@ class RowidLookup:
         key = apply_affinity(evaluate(self.expr, row), Affinity.NUMERIC)
         if not isinstance(key, int) or not -(2 ** 63) <= key < 2 ** 63: return []
         return list(table.scan(key))
+
+
+@dataclass
+class HashJoin:
+    position: int
+    other: Expr
+    rules: tuple[Affinity, str]
+
+    def key(self, value: Value) -> Value: return convert(value, *self.rules)
+
+    def build(self, inner: list[Record]) -> dict[Value, list[Record]]:
+        buckets: dict[Value, list[Record]] = {}
+        for row in inner:
+            if (value := row[self.position]) is not None: buckets.setdefault(self.key(value), []).append(row)
+        return buckets
+
+    def probe(self, buckets: dict[Value, list[Record]], row: Record) -> list[Record]:
+        value = evaluate(self.other, row)
+        return [] if value is None else buckets.get(self.key(value), [])
 
 
 def conjuncts(node: Expr | None) -> Iterator[Binary]:
@@ -115,3 +134,9 @@ def plan(condition: Expr | None, table: Table, offset: int) -> Lookup | RowidLoo
 
 
 def rank(lookup: Lookup) -> tuple[int, int]: return len(lookup.keys), (lookup.low is not None) + (lookup.high is not None)
+
+
+def hash_join(condition: Expr | None, table: Table, offset: int) -> HashJoin | None:
+    for node, op, column, other in sides(condition, table, offset):
+        if op is T.EQ: return HashJoin(column.index - offset, other, comparison_rules(node.left, node.right))
+    return None

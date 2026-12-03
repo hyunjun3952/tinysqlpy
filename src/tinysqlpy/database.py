@@ -52,7 +52,7 @@ from .nodes import (
 )
 from .pager import SCHEMA_COOKIE, Pager
 from .parser import parse_stmt
-from .planner import plan
+from .planner import hash_join, plan
 from .record import encode_record
 from .table import ROWID, ROWID_NAMES, Table
 from .tokens import TokenKind as T
@@ -198,8 +198,11 @@ def join_rows(rows: list[Record], table: Table, offset: int, on: Expr | None, le
     padding = (None,) * (len(table.columns) + 1)
     joined: list[Record] = []
     accepts = predicate(on)
+    hashed = None if lookup else hash_join(on, table, offset)
+    buckets = hashed.build(inner) if hashed else {}
     for row in rows:
-        others = [(rowid, *values) for rowid, values in lookup.rows(table, row)] if lookup else inner
+        if hashed: others = hashed.probe(buckets, row)
+        else: others = [(rowid, *values) for rowid, values in lookup.rows(table, row)] if lookup else inner
         found = [pair for other in others if accepts(pair := (*row, *other))]
         joined.extend(found or ([(*row, *padding)] if left else []))
     return joined

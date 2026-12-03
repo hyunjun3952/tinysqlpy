@@ -549,6 +549,44 @@ class RowidLookupJoinTest(DatabaseTestCase):
             self.assertEqual(sum(name == "g" and key is None for name, key in scans), 1)
 
 
+class HashJoinTest(DatabaseTestCase):
+    setup = [
+        "CREATE TABLE t(a, r REAL, s TEXT COLLATE nocase, b BLOB)",
+        "INSERT INTO t VALUES (1, 1.0, 'A', x'01'), (2, 2.5, 'b', NULL), ('2', 3, 'B ', x'02')",
+        "INSERT INTO t VALUES (1.0, NULL, 'x', x'01'), (NULL, 9, NULL, NULL)",
+        "INSERT INTO t VALUES ('x', 1, 'a', x'03'), (3, 3, 'c', x'02'), (1, 2.5, 'A', x'01')",
+        "CREATE TABLE u(i INTEGER, n NUMERIC, s TEXT, b BLOB)",
+        "INSERT INTO u VALUES (1, 1, 'a', x'01'), (2, '2', 'B', x'02'), ('2', 2.5, 'c', NULL)",
+        "INSERT INTO u VALUES (NULL, NULL, NULL, NULL), (1, 3, 'A', x'01')",
+        "INSERT INTO u VALUES (3, 3.0, 'b', x'03'), (1, 1, 'a', x'01')",
+    ]
+
+    def test_hash_joins(self):
+        for sql in [
+            "JOIN u ON u.i = t.a", "JOIN u ON t.a = u.i",
+            "JOIN u ON u.n = t.a", "JOIN u ON u.n = t.r",
+            "JOIN u ON u.s = t.s", "JOIN u ON t.s = u.s",
+            "JOIN u ON u.s = t.s COLLATE binary", "JOIN u ON u.b = t.b",
+            "JOIN u ON u.i = t.s", "JOIN u ON u.s = t.a",
+            "JOIN u ON u.i = t.a + 1", "JOIN u ON u.i = u.n",
+            "LEFT JOIN u ON u.i = t.a", "LEFT JOIN u ON u.s = t.s AND u.i > 1",
+            "JOIN u ON u.i = t.a AND u.s = t.s", "SELECT t.rowid, u.rowid FROM t, u WHERE u.i = t.a",
+            "JOIN u ON u.i = t.a OR u.s = t.s", "JOIN u ON u.i IS t.a",
+            "JOIN u ON u.rowid = t.r", "JOIN u ON u.i = NULL",
+        ]:
+            with self.subTest(sql=sql): self.assert_like_sqlite(f"SELECT t.rowid, u.rowid FROM t {sql} ORDER BY 1, 2")
+
+    def test_inner_table_is_scanned_once(self):
+        database = self.database()
+        scans, counting = self.count_scans()
+        with counting:
+            for sql in ["SELECT * FROM t JOIN u ON u.i = t.a", "SELECT * FROM t LEFT JOIN u ON u.s = t.s"]:
+                with self.subTest(sql=sql):
+                    scans.clear()
+                    database.execute(sql)
+                    self.assertEqual(sum(name == "u" and key is None for name, key in scans), 1)
+
+
 class LimitTest(DatabaseTestCase):
     def test_limit(self):
         for clause in [
