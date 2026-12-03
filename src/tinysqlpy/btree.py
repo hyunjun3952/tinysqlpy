@@ -175,12 +175,17 @@ class BTree:
     def store(self, number: int, node: Node) -> None:
         if not self.append(number, node): self.rewrite(number, node)
 
-    def append(self, number: int, node: Node) -> bool:
+    def grown(self, number: int, node: Node) -> tuple[Entry, ...] | None:
         start, page = page_start(number), self.pager.read(number)
-        if not node.leaf or page[start] != LEAF: return False
-        if (parsed := self.pager.parsed.get((page, start, self.pager.usable))) is None: return False
+        if not node.leaf or page[start] != LEAF: return None
+        if (parsed := self.pager.parsed.get((page, start, self.pager.usable))) is None: return None
         old = parsed[1]
-        if len(node.entries) != (count := len(old)) + 1 or tuple(node.entries[:-1]) != old: return False
+        if len(node.entries) != len(old) + 1 or tuple(node.entries[:-1]) != old: return None
+        return old
+
+    def append(self, number: int, node: Node) -> bool:
+        if (old := self.grown(number, node)) is None: return False
+        start, page, count = page_start(number), self.pager.read(number), len(old)
         cell = node.entries[-1][1]
         content = int.from_bytes(page[start + 5:start + 7]) or 65536
         if (top := content - len(cell)) < (pointers := start + 8) + 2 * (count + 1): return False
@@ -190,6 +195,13 @@ class BTree:
         struct.pack_into(">H", grown, pointers + 2 * count, top)
         self.pager.write(number, stored := bytes(grown))
         self.remember((stored, start, self.pager.usable), (True, tuple(node.entries), b""))
+        return True
+
+    def split_tail(self, parent: Node, index: int, number: int, node: Node) -> bool:
+        if not (old := self.grown(number, node)): return False
+        fresh, bound = self.pager.allocate(), parent.entries[index][0]
+        self.store(fresh, Node(True, node.entries[-1:]))
+        parent.entries[index:index + 1] = [(old[-1][0], struct.pack(">I", number)), (bound, struct.pack(">I", fresh))]
         return True
 
     def rewrite(self, number: int, node: Node) -> None:
@@ -228,9 +240,12 @@ class BTree:
 
     def balance(self, parent: Node, index: int, node: Node, depth: int) -> bool:
         number = int.from_bytes(parent.entries[index][1])
-        size = used(node)
-        underfull = size < self.pager.usable // 4 or len(node.entries) < (1 if node.leaf else 2)
-        if self.fits(number, size) and not underfull: return False
+        size, last = used(node), index == len(parent.entries) - 1
+        small = size < self.pager.usable // 4 and not (last and node.leaf)
+        underfull = small or len(node.entries) < (1 if node.leaf else 2)
+        fits = self.fits(number, size)
+        if fits and not underfull: return False
+        if not fits and self.split_tail(parent, index, number, node): return True
         first, numbers = index, [number]
         if len(parent.entries) > 1:
             other = index - 1 if index else 1
@@ -267,6 +282,12 @@ class BTree:
             changed, start = self.change(root, items, start, MAX_INT, 0)
             if changed or len(root.entries) == 1: self.store_root(root)
 
+    def split_root(self, node: Node) -> Node | None:
+        if not (old := self.grown(self.root, node)): return None
+        first, last = self.pager.allocate(), self.pager.allocate()
+        self.store(first, Node(True, [*old])); self.store(last, Node(True, node.entries[-1:]))
+        return Node(False, [(old[-1][0], struct.pack(">I", first)), (MAX_INT, struct.pack(">I", last))])
+
     def store_root(self, node: Node) -> None:
         if not node.leaf and len(node.entries) == 1:
             number = int.from_bytes(node.entries[0][1])
@@ -274,4 +295,4 @@ class BTree:
                 self.pager.free(number); self.store_root(child)
                 return
         if self.fits(self.root, used(node)): self.store(self.root, node); return
-        self.store_root(Node(False, self.spread(node, [], MAX_INT)))
+        self.store_root(self.split_root(node) or Node(False, self.spread(node, [], MAX_INT)))

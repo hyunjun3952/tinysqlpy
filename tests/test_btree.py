@@ -6,7 +6,7 @@ import unittest
 from typing import override
 from unittest import mock
 
-from tinysqlpy.btree import PARSED_BYTES, BTree, Node
+from tinysqlpy.btree import PARSED_BYTES, BTree, Node, used
 from tinysqlpy.errors import SQLError
 from tinysqlpy.pager import FREE_COUNT, Pager
 from tinysqlpy.record import decode_record, encode_record
@@ -207,6 +207,31 @@ class AppendTest(BTreeTestCase):
             rewrite.assert_called_once()
         self.assertEqual(self.rows(tree), {1: b"a", 2: b"d", 3: b"c"})
 
+    def test_ascending_appends_fill_every_leaf(self):
+        for page_size in (512, 4096, 65536):
+            with self.subTest(page_size=page_size):
+                self.create(page_size)
+                pager = self.pager()
+                expected: Blobs = {}
+                tree = BTree(pager, ROOT)
+                for rowid in range(1, 4000): self.change(tree, expected, rowid, b"x" * 20)
+                leaves = [node for _, node in self.leaves(tree)]
+                cell = len(leaves[0].entries[0][1]) + 2
+                for node in leaves[:-1]: self.assertLess(pager.usable - used(node), cell)
+                pager.commit(); pager.close()
+                self.assert_file(expected)
+
+    def test_rightmost_leaf_may_stay_small(self):
+        self.create()
+        pager = self.pager()
+        expected: Blobs = {}
+        tree = BTree(pager, ROOT)
+        for rowid in range(1, 400): self.change(tree, expected, rowid, b"x" * 20)
+        for rowid in range(399, 380, -1): self.change(tree, expected, rowid, None)
+        self.assertEqual(self.rows(tree), expected)
+        pager.commit(); pager.close()
+        self.assert_file(expected)
+
     def test_append_to_a_page_with_free_blocks(self):
         for page_size in (512, 4096):
             with self.subTest(page_size=page_size):
@@ -257,8 +282,8 @@ class NewTreeTest(BTreeTestCase):
         expected: Blobs = {}
         for rowid in range(10): self.change(tree, expected, rowid, bytes(398))
         self.assertEqual((self.rows(tree), pager.header(FREE_COUNT)), (expected, 0))
-        self.change(tree, expected, 0, None)
-        self.assertEqual((self.rows(tree), pager.header(FREE_COUNT)), (expected, 1))
+        self.change(tree, expected, 9, None)
+        self.assertEqual((self.rows(tree), pager.header(FREE_COUNT)), (expected, 2))
 
 
 class SharedPageTest(unittest.TestCase):

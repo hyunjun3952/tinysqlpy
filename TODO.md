@@ -48,11 +48,11 @@ SQLite 동작: 자동 인덱스 번호는 텍스트 순서(번호가 어긋나�
 
 ## 8. 삽입 CPU 비용
 
-`bench.py`에서 `insert in transaction`(행당 약 87µs)이 `insert in one statement`(행당 약 19µs)의 4~5배. 문장당 비용: 파싱 14µs, B-tree 쓰기 약 40µs(페이지 전체 재직렬화, `used` 합산, 탐색), 나머지는 바인드·인코딩·래퍼.
+`bench.py`의 `insert in transaction`: 행당 약 97µs에서 약 62µs로 줄임(`insert in one statement`는 행당 약 17µs). 지금 문장당 비용: 파싱 12~14µs, `Database.insert` 본문과 바인드·인코딩 약 15µs, B-tree 쓰기 약 15µs.
 
-- [x] 리프 끝에 덧붙일 때 캐시된 페이지에 셀만 패치(`BTree.append`), 새 rowid가 `last`보다 크면 중복 탐색 생략: 문장당 86µs에서 70µs
-- [ ] 페이지 가득 찬 뒤 분할: 왼쪽 형제와 합쳐 균등 분배(`balance`)해서 순차 삽입 때 페이지가 절반만 참
-- [ ] `balance`의 `used()` 합산(문장당 약 3µs), `last_rowid` 탐색(약 4µs), 렉서·파서(약 14µs)
+- [x] 리프 끝에 덧붙일 때 캐시된 페이지에 셀만 패치(`BTree.append`), 새 rowid가 `last`보다 크면 중복 탐색 생략
+- [x] 덧붙이다 넘치면 기존 페이지는 두고 마지막 셀만 새 페이지로(`split_tail`, `split_root`), 맨 오른쪽 리프는 최소 채움 면제. 순차 삽입 때 리프가 가득 참
+- [ ] `balance`의 `used()` 합산(문장당 약 2µs), `last_rowid` 탐색(약 3µs), 렉서·파서(약 12µs)
 
 ## 필요해지면
 
