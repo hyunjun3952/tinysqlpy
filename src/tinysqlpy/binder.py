@@ -86,14 +86,15 @@ def truth_name(node: Expr, scope: Scope | None) -> str | None:
 
 def resolve(column: Column, scope: Scope | None, aliases: dict[str, Expr]) -> Expr:
     *qualifier, name = [fold(part) for part in column.parts]
+    full = ".".join(column.parts)
     if scope is not None and (found := scope.find(qualifier, name)):
-        if len(found) > 1: raise SQLError(f"ambiguous column name: {'.'.join(column.parts)}")
+        if len(found) > 1: raise SQLError(f"ambiguous column name: {full}")
         return found[0]
-    if not qualifier:
-        if alias := aliases.get(name): return alias
-        if column.quote is QuoteKind.DOUBLE: return Literal(column.parts[0])
-        if word := truth_name(column, scope): return Literal(int(word == "true"))
-    raise SQLError(f"no such column: {'.'.join(column.parts)}")
+    if qualifier: raise SQLError(f"no such column: {full}")
+    if alias := aliases.get(name): return alias
+    if column.quote is QuoteKind.DOUBLE: return Literal(column.parts[0])
+    if word := truth_name(column, scope): return Literal(int(word == "true"))
+    raise SQLError(f"no such column: {full}")
 
 
 def children(node: Expr) -> tuple[Expr, ...]:
