@@ -2,7 +2,7 @@ import math
 
 from .errors import integer_overflow, no_such, wrong_arguments
 from .evaluator import FUNCTIONS, apply_affinity, collate, comparison_collation, evaluate, fold, sort_key, to_number
-from .nodes import Affinity, Call, Expr, Literal
+from .nodes import Affinity, Call, Expr
 from .values import MAX_INT, MIN_INT, Record, Value
 
 AGGREGATES = {"count", "sum", "total", "avg", "min", "max"}
@@ -41,7 +41,7 @@ def add_integers(numbers: list[int | float]) -> int:
 def representative(group: list[Record], calls: list[Call], width: int) -> Record:
     if not group: return (None,) * width
     if len(extremes := [call for call in calls if fold(call.name) in ("min", "max")]) != 1: return group[0]
-    arg, collation = extremes[0].args[0], comparison_collation(extremes[0].args[0], Literal(None))
+    arg, collation = extremes[0].args[0], comparison_collation(extremes[0].args[0])
     keyed = [(sort_key(collate(value, collation)), row) for row in group if (value := evaluate(arg, row)) is not None]
     if not keyed: return group[0]
     return (min if fold(extremes[0].name) == "min" else max)(keyed, key=lambda pair: pair[0])[1]
@@ -55,7 +55,7 @@ def compute(call: Call, rows: list[Record]) -> Value:
     if key == "count": return len(values)
     if key in ("min", "max"):
         if not values: return None
-        collation = comparison_collation(arg, Literal(None))
+        collation = comparison_collation(arg)
         return (min if key == "min" else max)(values, key=lambda value: sort_key(collate(value, collation)))
     numbers = [as_number(value) for value in values]
     if not numbers: return 0.0 if key == "total" else None

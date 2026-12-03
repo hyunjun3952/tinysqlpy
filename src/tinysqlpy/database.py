@@ -176,7 +176,7 @@ def bind_order(
 
 def group_rows(rows: list[Record], keys: list[Expr]) -> list[list[Record]]:
     if not keys: return [rows]
-    collations = [comparison_collation(key, Literal(None)) for key in keys]
+    collations = [comparison_collation(key) for key in keys]
     groups: dict[tuple[Any, ...], list[Record]] = {}
     for row in rows:
         key = tuple(sort_key(collate(evaluate(expr, row), collation)) for expr, collation in zip(keys, collations, strict=True))
@@ -209,7 +209,7 @@ def join_rows(rows: list[Record], table: Table, offset: int, on: Expr | None, le
 
 
 def sort_rows(rows: list[Record], term: OrderTerm, expr: Expr) -> None:
-    collation = comparison_collation(expr, Literal(None))
+    collation = comparison_collation(expr)
     nulls_high = term.nulls_first is not None and term.nulls_first == term.descending
     run = compile_expr(expr)
 

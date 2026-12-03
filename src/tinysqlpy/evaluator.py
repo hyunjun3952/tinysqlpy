@@ -47,6 +47,7 @@ ARITHMETIC = {T.PLUS: operator.add, T.MINUS: operator.sub, T.STAR: operator.mul,
 BITWISE = {T.AMP, T.PIPE, T.SHL, T.SHR}
 NUMERIC_AFFINITIES = {Affinity.NUMERIC, Affinity.INTEGER, Affinity.REAL}
 NUMBER_TYPES = (int, float)
+NULL = Literal(None)
 KEPT_TYPES: dict[Affinity, type] = {Affinity.TEXT: str, Affinity.NUMERIC: int, Affinity.INTEGER: int, Affinity.REAL: float}
 
 
@@ -233,7 +234,7 @@ def column_collation(node: Expr) -> str | None:
         case _: return None
 
 
-def comparison_collation(left: Expr, right: Expr) -> str:
+def comparison_collation(left: Expr, right: Expr = NULL) -> str:
     return explicit_collation(left) or explicit_collation(right) or column_collation(left) or column_collation(right) or "binary"
 
 
@@ -268,7 +269,7 @@ def between(node: Between, row: Record) -> int | None:
 
 
 def contains(node: In, row: Record) -> int | None:
-    affinity, collation = comparison_rules(node.operand, Literal(None))
+    affinity, collation = comparison_rules(node.operand, NULL)
     value = convert(walk(node.operand, row), affinity, collation)
     results = [binary(T.EQ, value, convert(walk(item, row), affinity, collation)) for item in node.items]
     if 1 in results: return 1
