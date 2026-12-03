@@ -121,7 +121,7 @@ def lock(file: IO[bytes]) -> None:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB); return
         import msvcrt
         os.lseek(descriptor, LOCK_BYTE, os.SEEK_SET)
-        try: msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+        try: msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)  # pyrefly: ignore[missing-attribute]
         finally: os.lseek(descriptor, 0, os.SEEK_SET)
     except OSError as error: raise SQLError("database is locked") from error
 
