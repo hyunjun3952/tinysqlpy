@@ -2,7 +2,7 @@ import re
 from typing import cast
 
 from .errors import SQLError, unrecognized_token
-from .keywords import Keyword, lookup
+from .keywords import lookup
 from .tokens import ParamValue, QuoteKind, Token, TokenKind
 
 NUMBER_PATTERN = re.compile(r"0[xX][0-9a-fA-F]+|(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
@@ -55,16 +55,6 @@ class Lexer:
                     if self.peek() is not None: self.pos += 2
                 case _: return
 
-    @staticmethod
-    def word_kind(word: str) -> tuple[TokenKind, Keyword | None]:
-        if (keyword := lookup(word)) is not None: return TokenKind.KEYWORD, keyword
-        return TokenKind.IDENT, None
-
-    def ident_or_keyword(self) -> tuple[TokenKind, Keyword | None]:
-        start = self.pos
-        while self.is_ident_char(self.peek()): self.pos += 1
-        return self.word_kind(self.src[start:self.pos])
-
     def quoted(self, delimiter: str) -> str:
         start = self.pos; self.pos += 1; value = []
         while (c := self.take_char()) is not None:
@@ -73,12 +63,6 @@ class Lexer:
             value.append(c); self.pos += 1
         raise unrecognized_token(self.src[start:self.pos])
 
-    @staticmethod
-    def hex_number(raw: str) -> int:
-        if (value := int(raw, 16)) >= 1 << 64: raise SQLError(f"hex literal too big: {raw}")
-        if value >= 1 << 63: return value - (1 << 64)
-        return value
-
     def number(self) -> int | float:
         if not (match := NUMBER_PATTERN.match(self.src, self.pos)): raise SQLError("malformed number")
         raw = match.group()
@@ -86,7 +70,9 @@ class Lexer:
         if self.is_ident_char(self.peek()):
             while self.is_ident_char(self.peek()): self.pos += 1
             raise unrecognized_token(self.src[start:self.pos])
-        if raw.lower().startswith("0x"): return self.hex_number(raw)
+        if raw.lower().startswith("0x"):
+            if (value := int(raw, 16)) >= 1 << 64: raise SQLError(f"hex literal too big: {raw}")
+            return value - (1 << 64) if value >= 1 << 63 else value
         if any(c in raw for c in ".eE"): return float(raw)
         if len(digits := raw.lstrip("0") or "0") > 19 or int(digits) > (1 << 63) - 1: return float(raw)
         return int(digits)
@@ -102,21 +88,18 @@ class Lexer:
         self.pos += 1
         return bytes.fromhex(raw)
 
-    def question_param(self) -> ParamValue:
+    def bind_param(self, sigil: str) -> ParamValue:
         self.pos += 1; start = self.pos
+        if sigil != "?":
+            while self.is_ident_char(self.peek()): self.pos += 1
+            if self.pos == start: raise unrecognized_token(self.src[start - 1:self.pos])
+            return ("named", self.src[start - 1:self.pos])
         while "0" <= (self.peek() or "") <= "9": self.pos += 1
         if start == self.pos: return ("anonymous", None)
         digits = self.src[start:self.pos].lstrip("0")
         if not 1 <= (number := int(digits) if 0 < len(digits) <= len(str(MAX_PARAM_NUMBER)) else 0) <= MAX_PARAM_NUMBER:
             raise SQLError(f"variable number must be between ?1 and ?{MAX_PARAM_NUMBER}")
         return ("numbered", number)
-
-    def bind_param(self, sigil: str) -> ParamValue:
-        if sigil == "?": return self.question_param()
-        start = self.pos; self.pos += 1
-        while self.is_ident_char(self.peek()): self.pos += 1
-        if self.pos == start + 1: raise unrecognized_token(self.src[start:self.pos])
-        return ("named", self.src[start:self.pos])
 
     def operator(self) -> TokenKind:
         for length in (3, 2, 1):
@@ -137,7 +120,11 @@ class Lexer:
             case "?" | ":" | "@" | "$": return TokenKind.PARAM, self.bind_param(c)
         if c in "0123456789" or (c == "." and "0" <= next_c <= "9"):
             return (TokenKind.REAL if isinstance(value := self.number(), float) else TokenKind.INTEGER), value
-        if self.is_ident_char(c): return self.ident_or_keyword()
+        if self.is_ident_char(c):
+            start = self.pos
+            while self.is_ident_char(self.peek()): self.pos += 1
+            if (keyword := lookup(self.src[start:self.pos])) is None: return TokenKind.IDENT, None
+            return TokenKind.KEYWORD, keyword
         return self.operator(), None
 
     def simple_token(self) -> Token | None:
