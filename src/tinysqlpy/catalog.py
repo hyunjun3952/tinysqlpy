@@ -23,9 +23,9 @@ def check_column(column: ColumnDef) -> None:
     if column.generated is not None:
         if column.default is not None: raise SQLError("cannot use DEFAULT on a generated column")
         if column.primary_key: raise SQLError("generated columns cannot be part of the PRIMARY KEY")
-    if column.default is None: return
-    require_shallow(column.default)
-    if not is_constant(column.default): raise SQLError(f"default value of column [{column.name}] is not constant")
+    if (default := column.default) is None: return
+    require_shallow(default)
+    if not is_constant(default): raise SQLError(f"default value of column [{column.name}] is not constant")
 
 
 def generation_order(table: Table) -> list[tuple[int, Expr]]:
@@ -84,9 +84,10 @@ def auto_index(table: Table, number: int, open_tree: Callable[[Order], IndexTree
 
 
 def schema_row(payload: bytes) -> tuple[str, str, str, Value, Value]:
-    match decode_record(payload):
-        case (str(kind), str(name), str(owner), root, sql): return kind, name, owner, root, sql
-        case _: raise malformed()
+    if len(row := decode_record(payload)) != 5: raise malformed()
+    kind, name, owner, root, sql = row
+    if not (isinstance(kind, str) and isinstance(name, str) and isinstance(owner, str)): raise malformed()
+    return kind, name, owner, root, sql
 
 
 def resolve(positions: dict[str, int], names: tuple[str, ...], message: str = "no such column: {}") -> tuple[int, ...]:

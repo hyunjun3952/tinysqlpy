@@ -267,13 +267,18 @@ def contains(node: In, row: Record) -> int | None:
     return None if None in results else 0
 
 
+def escape_char(raw: Value) -> str:
+    if len(text := as_text(raw)) != 1: raise SQLError("ESCAPE expression must be a single character")
+    return text
+
+
 def pattern_match(node: Like, row: Record) -> int | None:
     if node.op not in (K.LIKE, K.GLOB): raise SQLError(f"unsupported operator: {node.op.name}")
     if node.op is K.GLOB and node.escape is not None: raise SQLError("wrong number of arguments to function glob()")
     escape = None
     if node.escape is not None:
         if (raw := walk(node.escape, row)) is None: return None
-        if len(escape := as_text(raw)) != 1: raise SQLError("ESCAPE expression must be a single character")
+        escape = escape_char(raw)
     value, pattern = walk(node.operand, row), walk(node.pattern, row)
     if value is None or pattern is None: return None
     regex = like_pattern(as_text(pattern), escape) if node.op is K.LIKE else glob_pattern(as_text(pattern))
@@ -319,20 +324,12 @@ def func_length(value: Value) -> Value:
 
 
 def func_substr(value: Value, start: Value, *rest: Value) -> Value:
-    if value is None or start is None or (rest and rest[0] is None): return None
+    if value is None or start is None or None in rest: return None
     data = value if isinstance(value, bytes) else as_text(value)
     first, size = to_int(start), to_int(rest[0]) if rest else 1 << 62
-    backward = size < 0
-    size = abs(size)
-    if first < 0:
-        first += len(data)
-        if first < 0: size, first = max(0, size + first), 0
-    elif first > 0: first -= 1
-    elif size > 0: size -= 1
-    if backward:
-        first -= size
-        if first < 0: size, first = size + first, 0
-    return data[first:first + size]
+    if first < 0: first += len(data) + 1
+    low, high = (first, first + size) if size >= 0 else (first + size, first)
+    return data[max(low, 1) - 1:max(high, 1) - 1]
 
 
 def trimmer(strip: Callable[[str, str], str]) -> Callable[..., Value]:
