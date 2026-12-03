@@ -6,7 +6,15 @@ from decimal import Decimal
 from functools import partial
 from typing import Any
 
-from .errors import SQLError
+from .errors import (
+    SQLError,
+    integer_overflow,
+    no_such,
+    tree_too_large,
+    unsupported_expression,
+    unsupported_operator,
+    wrong_arguments,
+)
 from .keywords import Keyword as K
 from .nodes import (
     Affinity,
@@ -50,7 +58,7 @@ COLLATIONS: dict[str, Callable[[str], str]] = {"binary": str, "nocase": fold, "r
 
 def find_collation(name: str) -> str:
     if (key := fold(name)) in COLLATIONS: return key
-    raise SQLError(f"no such collation sequence: {name}")
+    raise no_such("collation sequence", name)
 
 
 def collate(value: Value, collation: str) -> Value: return COLLATIONS[collation](value) if isinstance(value, str) else value
@@ -177,7 +185,7 @@ OPERATIONS: dict[K | T, Callable[[Value, Value], Value]] = {
 
 
 def operation(op: K | T) -> Callable[[Value, Value], Value]:
-    if (run := OPERATIONS.get(op)) is None: raise SQLError(f"unsupported operator: {op.name}")
+    if (run := OPERATIONS.get(op)) is None: raise unsupported_operator(op.name)
     return run
 
 
@@ -273,8 +281,8 @@ def escape_char(raw: Value) -> str:
 
 
 def pattern_match(node: Like, row: Record) -> int | None:
-    if node.op not in (K.LIKE, K.GLOB): raise SQLError(f"unsupported operator: {node.op.name}")
-    if node.op is K.GLOB and node.escape is not None: raise SQLError("wrong number of arguments to function glob()")
+    if node.op not in (K.LIKE, K.GLOB): raise unsupported_operator(node.op.name)
+    if node.op is K.GLOB and node.escape is not None: raise wrong_arguments("glob")
     escape = None
     if node.escape is not None:
         if (raw := walk(node.escape, row)) is None: return None
@@ -317,7 +325,7 @@ def upper(text: str) -> str: return text.encode(errors="surrogatepass").upper().
 def func_abs(value: Value) -> Value:
     if value is None: return None
     if not isinstance(value, int): return abs(float(to_number(value)))
-    if value == MIN_INT: raise SQLError("integer overflow")
+    if value == MIN_INT: raise integer_overflow()
     return abs(value)
 
 
@@ -403,7 +411,7 @@ FUNCTIONS: dict[str, tuple[int, int, Callable[..., Value]]] = {
 
 
 def call(node: Call, row: Record) -> Value:
-    if (entry := FUNCTIONS.get(fold(node.name))) is None: raise SQLError(f"no such function: {node.name}")
+    if (entry := FUNCTIONS.get(fold(node.name))) is None: raise no_such("function", node.name)
     return entry[2](*[walk(arg, row) for arg in node.args])
 
 
@@ -414,7 +422,7 @@ def walk(node: Expr, row: Record) -> Value:
         case Case(): return case(node, row)
         case BoundColumn(index): return row[index]
         case Literal(value) if not isinstance(value, K): return value
-        case Literal(K() as keyword): raise SQLError(f"unsupported expression: {keyword.name}")
+        case Literal(K() as keyword): raise unsupported_expression(keyword.name)
         case Collate(operand): return walk(operand, row)
         case Unary(op, operand): return unary(op, walk(operand, row))
         case Binary(op, left, right) if op is K.IS or op in COMPARISONS:
@@ -423,12 +431,12 @@ def walk(node: Expr, row: Record) -> Value:
         case Between(): return between(node, row)
         case In(): return contains(node, row)
         case Like(): return pattern_match(node, row)
-    raise SQLError(f"unsupported expression: {type(node).__name__}")
+    raise unsupported_expression(type(node).__name__)
 
 
 def evaluate(node: Expr, row: Record = ()) -> Value:
     try: return walk(node, row)
-    except RecursionError: raise SQLError("expression tree is too large") from None
+    except RecursionError: raise tree_too_large() from None
 
 
 def raiser(error: SQLError) -> Callable[[Record], Value]:
@@ -463,9 +471,9 @@ def make(node: Expr) -> Callable[[Record], Value]:
 
 def compile_expr(node: Expr) -> Callable[[Record], Value]:
     try: run = build(node)
-    except RecursionError: raise SQLError("expression tree is too large") from None
+    except RecursionError: raise tree_too_large() from None
 
     def evaluate_row(row: Record) -> Value:
         try: return run(row)
-        except RecursionError: raise SQLError("expression tree is too large") from None
+        except RecursionError: raise tree_too_large() from None
     return evaluate_row

@@ -7,7 +7,7 @@ from contextlib import suppress
 from io import FileIO
 from typing import IO
 
-from .errors import SQLError, malformed, read_only
+from .errors import SQLError, locked, malformed, not_a_database, read_only, unsupported_format
 
 MAGIC = b"SQLite format 3\x00"
 JOURNAL_MAGIC = bytes.fromhex("d9d505f920a163d7")
@@ -120,7 +120,7 @@ def lock(file: IO[bytes]) -> None:
         os.lseek(descriptor, LOCK_BYTE, os.SEEK_SET)
         try: msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)  # pyrefly: ignore[missing-attribute]
         finally: os.lseek(descriptor, 0, os.SEEK_SET)
-    except OSError as error: raise SQLError("database is locked") from error
+    except OSError as error: raise locked() from error
 
 
 class Pager:
@@ -160,17 +160,17 @@ class Pager:
         except (SQLError, OSError): self.close(); raise
 
     def read_header(self, header: bytes, length: int) -> None:
-        if len(header) < 100 or not header.startswith(MAGIC): raise SQLError("file is not a database")
+        if len(header) < 100 or not header.startswith(MAGIC): raise not_a_database()
         page_size, write_version, read_version, reserved, *fractions = struct.unpack_from(">H6B", header, 16)
         if page_size == 1: page_size = 65536
-        if not power_of_two(page_size, 512, 65536) or fractions != [64, 32, 32]: raise SQLError("file is not a database")
-        if page_size - reserved < 480: raise SQLError("file is not a database")
+        if not power_of_two(page_size, 512, 65536) or fractions != [64, 32, 32]: raise not_a_database()
+        if page_size - reserved < 480: raise not_a_database()
         counter, size = struct.unpack_from(">II", header, 24)
         schema_format, _, largest_root, encoding = struct.unpack_from(">4I", header, 44)
-        if (write_version, read_version) != (1, 1): raise SQLError("unsupported file format: WAL mode")
-        if schema_format not in (0, 4): raise SQLError("unsupported file format")
-        if largest_root: raise SQLError("unsupported file format: auto-vacuum")
-        if encoding not in (0, 1): raise SQLError("unsupported file format: only UTF-8 is supported")
+        if (write_version, read_version) != (1, 1): raise unsupported_format("WAL mode")
+        if schema_format not in (0, 4): raise unsupported_format()
+        if largest_root: raise unsupported_format("auto-vacuum")
+        if encoding not in (0, 1): raise unsupported_format("only UTF-8 is supported")
         if not size or counter != struct.unpack_from(">I", header, 92)[0]: size = length // page_size
         if size > length // page_size: raise malformed()
         self.page_size, self.usable = page_size, page_size - reserved
@@ -182,7 +182,7 @@ class Pager:
         same_file = os.path.samestat(os.stat(self.path), self.identity)
         self.watch.seek(24)
         if same_file and self.watch.read(4) == self.counter: return False
-        if hot_journal(f"{self.path}-journal"): raise SQLError("database is locked")
+        if hot_journal(f"{self.path}-journal"): raise locked()
         return True
 
     def close(self) -> None:

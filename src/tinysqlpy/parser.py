@@ -1,7 +1,7 @@
 from collections.abc import Callable
 from typing import cast
 
-from .errors import SQLError
+from .errors import SQLError, multiple_primary_keys, syntax_error
 from .keywords import JOIN_KEYWORDS, RESERVED_KEYWORDS
 from .keywords import Keyword as K
 from .lexer import MAX_PARAM_NUMBER, Lexer
@@ -82,8 +82,8 @@ class Parser:
         if not self.accept(key): raise self.error()
 
     def error(self, token: Token | None = None) -> SQLError:
-        if (token := token or self.peek()).kind is T.EOF: return SQLError("incomplete input")
-        return SQLError(f'near "{token.text(self.src)}": syntax error')
+        if (token := token or self.peek()).kind is T.EOF: return syntax_error()
+        return syntax_error(token.text(self.src))
 
     def expr(self, min_level: int = 1) -> Expr:
         if self.nesting >= MAX_NESTING: raise SQLError("parser stack overflow")
@@ -352,7 +352,7 @@ class Parser:
         match self.key(self.peek()):
             case K.PRIMARY:
                 self.advance(); self.expect(K.KEY); columns = self.parenthesized(self.name)
-                if table.primary_key: self.semantic_error = SQLError(f'table "{table.name}" has more than one primary key')
+                if table.primary_key: self.semantic_error = multiple_primary_keys(table.name)
                 table.primary_key = columns; table.primary_slot = len(table.uniques)
             case K.UNIQUE: self.advance(); table.uniques += (self.parenthesized(self.name),)
             case K.CHECK: self.advance(); table.checks += (self.check(constraint),)

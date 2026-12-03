@@ -1,7 +1,7 @@
 import re
 from typing import cast
 
-from .errors import SQLError
+from .errors import SQLError, unrecognized_token
 from .keywords import Keyword, lookup
 from .tokens import ParamValue, QuoteKind, Token, TokenKind
 
@@ -65,15 +65,13 @@ class Lexer:
         while self.is_ident_char(self.peek()): self.pos += 1
         return self.word_kind(self.src[start:self.pos])
 
-    def unrecognized(self, start: int) -> SQLError: return SQLError(f'unrecognized token: "{self.src[start:self.pos]}"')
-
     def quoted(self, delimiter: str) -> str:
         start = self.pos; self.pos += 1; value = []
         while (c := self.take_char()) is not None:
             if c != delimiter: value.append(c); continue
             if delimiter == "]" or self.peek() != delimiter: return "".join(value)
             value.append(c); self.pos += 1
-        raise self.unrecognized(start)
+        raise unrecognized_token(self.src[start:self.pos])
 
     @staticmethod
     def hex_number(raw: str) -> int:
@@ -87,7 +85,7 @@ class Lexer:
         start = self.pos; self.pos += len(raw)
         if self.is_ident_char(self.peek()):
             while self.is_ident_char(self.peek()): self.pos += 1
-            raise self.unrecognized(start)
+            raise unrecognized_token(self.src[start:self.pos])
         if raw.lower().startswith("0x"): return self.hex_number(raw)
         if any(c in raw for c in ".eE"): return float(raw)
         if len(digits := raw.lstrip("0") or "0") > 19 or int(digits) > (1 << 63) - 1: return float(raw)
@@ -100,7 +98,7 @@ class Lexer:
         if self.peek() != "'" or len(raw) % 2 != 0:
             while self.peek() not in (None, "'"): self.pos += 1
             self.take_char()
-            raise self.unrecognized(start)
+            raise unrecognized_token(self.src[start:self.pos])
         self.pos += 1
         return bytes.fromhex(raw)
 
@@ -117,7 +115,7 @@ class Lexer:
         if sigil == "?": return self.question_param()
         start = self.pos; self.pos += 1
         while self.is_ident_char(self.peek()): self.pos += 1
-        if self.pos == start + 1: raise self.unrecognized(start)
+        if self.pos == start + 1: raise unrecognized_token(self.src[start:self.pos])
         return ("named", self.src[start:self.pos])
 
     def operator(self) -> TokenKind:
@@ -126,7 +124,7 @@ class Lexer:
                 self.pos += len(text)
                 return OPERATORS[text]
         start = self.pos; self.pos += 1
-        raise self.unrecognized(start)
+        raise unrecognized_token(self.src[start:self.pos])
 
     def next_kind(self, c: str) -> tuple[TokenKind, object]:
         next_c = self.peek(1) or ""

@@ -9,7 +9,7 @@ from .aggregates import compute, representative
 from .binder import Scope, bind, find_call, lift, require_shallow
 from .btree import BTree
 from .catalog import AUTO_INDEX, auto_index, build_index, build_table, index_sql, require_supported, schema_row, schema_sql
-from .errors import SQLError, malformed, unique_error
+from .errors import SQLError, check_error, locked, malformed, no_such, not_null_error, reserved_name, unique_error
 from .evaluator import (
     apply_affinity,
     collate,
@@ -120,14 +120,10 @@ def finish_row(table: Table, rowid: int, values: list[Value]) -> Record:
         values[position] = apply_affinity(evaluate(expr, (rowid, *values)), table.affinities[position])
     for position, (column, value) in enumerate(zip(table.columns, values, strict=True)):
         if value is None and (column.not_null or position in table.primary_key):
-            raise SQLError(f"NOT NULL constraint failed: {table.name}.{column.name}")
+            raise not_null_error(f"{table.name}.{column.name}")
     for label, check in table.checks:
-        if truth(evaluate(check, (rowid, *values))) is False: raise SQLError(f"CHECK constraint failed: {label}")
+        if truth(evaluate(check, (rowid, *values))) is False: raise check_error(label)
     return tuple(values)
-
-
-def rowid_error(table: Table) -> SQLError:
-    return unique_error(f"{table.name}.{'rowid' if table.rowid_column is None else table.columns[table.rowid_column].name}")
 
 
 def bind_optional(
@@ -285,7 +281,7 @@ class Database:
         except (SQLError, OSError): self.abort(); raise
         if not changed: return
         self.abort()
-        raise SQLError("database is locked")
+        raise locked()
 
     def begin(self) -> None:
         if self.in_transaction: raise SQLError("cannot start a transaction within a transaction")
@@ -376,7 +372,7 @@ class Database:
 
     def create_table(self, statement: CreateTable, sql: str) -> None:
         if (key := fold(statement.name)).startswith("sqlite_"):
-            raise SQLError(f"object name reserved for internal use: {statement.name}")
+            raise reserved_name(statement.name)
         if (kind := self.other_names.get(key)) == "index":
             raise SQLError(f"there is already an index named {statement.name}")
         if kind or key in self.tables or key in self.unsupported:
@@ -400,7 +396,7 @@ class Database:
     def drop_table(self, statement: DropTable) -> None:
         if (key := fold(statement.name)) not in self.tables and key not in self.unsupported:
             if statement.if_exists: return
-            raise SQLError(f"no such table: {statement.name}")
+            raise no_such("table", statement.name)
         table = self.writable(statement.name)
         if key.startswith("sqlite_"): raise SQLError(f"table {table.name} may not be dropped")
         schema = self.schema()
@@ -416,10 +412,10 @@ class Database:
 
     def create_index(self, statement: CreateIndex, sql: str) -> None:
         if fold(statement.table) not in self.tables and fold(statement.table) not in self.unsupported:
-            raise SQLError(f"no such table: main.{statement.table}")
+            raise no_such("table", f"main.{statement.table}")
         table = self.writable(statement.table)
         if (key := fold(statement.name)).startswith("sqlite_"):
-            raise SQLError(f"object name reserved for internal use: {statement.name}")
+            raise reserved_name(statement.name)
         if kind := self.other_names.get(key) or ("table" if key in self.tables or key in self.unsupported else None):
             if statement.if_not_exists and kind == "index": return
             if kind == "index": raise SQLError(f"index {statement.name} already exists")
@@ -437,7 +433,7 @@ class Database:
     def drop_index(self, statement: DropIndex) -> None:
         if self.other_names.get(key := fold(statement.name)) != "index":
             if statement.if_exists: return
-            raise SQLError(f"no such index: {statement.name}")
+            raise no_such("index", statement.name)
         if key.startswith(AUTO_INDEX): raise SQLError("index associated with UNIQUE or PRIMARY KEY constraint cannot be dropped")
         owned = ((table, index) for table in self.tables.values() for index in table.indexes if fold(index.name) == key)
         if (found := next(owned, None)) is None: raise SQLError(f"cannot drop index {statement.name}: not supported yet")
@@ -470,7 +466,7 @@ class Database:
                 rowid = new_rowid(given.pop(ROWID, None), last, table, rows)
                 new = {position: evaluate(expr) for position, expr in given.items()}
                 _, values = build_row(table, rowid, table.defaults, new)
-                if rowid in table or rowid in rows: raise rowid_error(table)
+                if rowid in table or rowid in rows: raise unique_error(table.rowid_label)
                 for index in table.indexes: index.add(rowid, values)
                 rows[rowid] = values; last = rowid if last is None else max(last, rowid)
             table.insert(rows)
@@ -493,7 +489,7 @@ class Database:
                 row = (rowid, *old)
                 new_id, values = build_row(table, rowid, old, {position: run(row) for position, run in runs.items()})
                 rowids.remove(rowid)
-                if new_id in rowids: raise rowid_error(table)
+                if new_id in rowids: raise unique_error(table.rowid_label)
                 rowids.add(new_id); updated[new_id] = values
                 for index in table.indexes: index.replace(rowid, old, new_id, values)
             table.delete(matched.keys() - updated); table.insert(updated)

@@ -42,6 +42,7 @@ SQLite 동작: 자동 인덱스 번호는 텍스트 순서(번호가 어긋나�
 
 - [x] `errors.py`: `SQLError`가 `ValueError` 대신 `Exception`을 상속
 - [x] 여러 모듈이 쓰는 메시지(`read_only`, `unique_error`)를 `errors.py`로 모음. AST를 받는 `misuse`, `unsupported`와 `Table`을 받는 `rowid_error`는 제자리
+- [x] 흩어진 팩토리(`misuse`, `unsupported`, `rowid_error`, `Lexer.unrecognized`, `Parser.error`의 메시지)와 반복되던 메시지(`no such ...`, `locked`, `tree_too_large` 등)를 `errors.py`로 모음. 팩토리는 AST나 `Table` 대신 문자열을 받음
 
 서브클래스(`IntegrityError`, `OperationalError` 등)는 오류 종류로 분기하는 호출자가 생길 때 판단.
 

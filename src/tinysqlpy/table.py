@@ -27,6 +27,7 @@ class Table:
             if len(self.primary_key) == 1 and (columns[self.primary_key[0]].type_name or "").strip("\"'`[]").upper() == "INTEGER"
             else None
         )
+        self.rowid_label = f"{name}.{'rowid' if self.rowid_column is None else columns[self.rowid_column].name}"
         alias = (self.rowid_column,)
         candidates = [
             (position,) for position, column in enumerate(columns)

@@ -1,7 +1,7 @@
 from dataclasses import dataclass, replace
 
-from .aggregates import check_call, is_aggregate, misuse
-from .errors import SQLError
+from .aggregates import check_call, is_aggregate
+from .errors import SQLError, misuse_of_aggregate, no_such, tree_too_large, unsupported_expression
 from .evaluator import COMPARISONS, evaluate, find_collation, fold
 from .keywords import Keyword as K
 from .nodes import (
@@ -27,9 +27,6 @@ from .tokens import QuoteKind
 from .tokens import TokenKind as T
 
 MAX_EXPR_DEPTH = 250
-
-
-def unsupported(node: Expr) -> SQLError: return SQLError(f"unsupported expression: {type(node).__name__}")
 
 
 def comparable(op: K | T) -> bool: return op is K.IS or op in COMPARISONS
@@ -73,7 +70,7 @@ class Scope:
 
     def star(self, qualifier: str | None) -> list[BoundColumn]:
         sources = self.sources if qualifier is None else [source for source in self.sources if source.alias == fold(qualifier)]
-        if qualifier is not None and not sources: raise SQLError(f"no such table: {qualifier}")
+        if qualifier is not None and not sources: raise no_such("table", qualifier)
         return [source.bound(position) for source in sources for position in range(len(source.table.columns))]
 
 
@@ -90,11 +87,11 @@ def resolve(column: Column, scope: Scope | None, aliases: dict[str, Expr]) -> Ex
     if scope is not None and (found := scope.find(qualifier, name)):
         if len(found) > 1: raise SQLError(f"ambiguous column name: {full}")
         return found[0]
-    if qualifier: raise SQLError(f"no such column: {full}")
+    if qualifier: raise no_such("column", full)
     if alias := aliases.get(name): return alias
     if column.quote is QuoteKind.DOUBLE: return Literal(column.parts[0])
     if word := truth_name(column, scope): return Literal(int(word == "true"))
-    raise SQLError(f"no such column: {full}")
+    raise no_such("column", full)
 
 
 def children(node: Expr) -> tuple[Expr, ...]:
@@ -111,7 +108,7 @@ def children(node: Expr) -> tuple[Expr, ...]:
             parts = [part for pair in whens for part in pair]
             return (*filter(None, (base,)), *parts, *filter(None, (other,)))
         case Literal() | Param() | Column() | BoundColumn(): return ()
-        case _: raise unsupported(node)
+        case _: raise unsupported_expression(type(node).__name__)
 
 
 def find_call(node: Expr) -> Call | None:
@@ -125,7 +122,7 @@ def is_constant(node: Expr) -> bool:
         case Param(): return False
         case Column(): return truth_name(node, None) is not None
     if parts := children(node): return all(map(is_constant, parts))
-    raise unsupported(node)
+    raise unsupported_expression(type(node).__name__)
 
 
 def column_positions(node: Expr) -> set[int]:
@@ -153,7 +150,7 @@ def require_shallow(node: Expr) -> None:
     level = (node,)
     for _ in range(MAX_EXPR_DEPTH):
         if not (level := tuple(part for parent in level for part in children(parent))): return
-    raise SQLError("expression tree is too large")
+    raise tree_too_large()
 
 
 def bind(
@@ -162,7 +159,7 @@ def bind(
     if isinstance(node, Literal): return node
     require_shallow(node)
     bound = bind_tree(node, Scope(scope) if isinstance(scope, Table) else scope, aliases or {})
-    if not calls and (call := find_call(bound)): raise misuse(call, aggregated)
+    if not calls and (call := find_call(bound)): raise misuse_of_aggregate(call.name, aggregated)
     return bound
 
 
@@ -172,7 +169,7 @@ def lift(node: Expr, calls: list[Call], keys: list[Expr], width: int) -> Expr:
     match node:
         case _ if node in keys: return BoundColumn(width + keys.index(node), Affinity.BLOB)
         case Call() if is_aggregate(node):
-            if inner := next(filter(None, map(find_call, node.args)), None): raise misuse(inner)
+            if inner := next(filter(None, map(find_call, node.args)), None): raise misuse_of_aggregate(inner.name)
             if node not in calls: calls.append(node)
             return BoundColumn(width + len(keys) + calls.index(node), Affinity.BLOB)
         case Call(name, args, star): return Call(name, tuple(map(child, args)), star)
@@ -187,7 +184,7 @@ def lift(node: Expr, calls: list[Call], keys: list[Expr], width: int) -> Expr:
         case In(operand, items): return In(child(operand), tuple(map(child, items)))
         case Like(op, operand, pattern, escape):
             return Like(op, child(operand), child(pattern), None if escape is None else child(escape))
-    raise unsupported(node)
+    raise unsupported_expression(type(node).__name__)
 
 
 def bind_tree(node: Expr, scope: Scope | None, aliases: dict[str, Expr]) -> Expr:
@@ -198,9 +195,9 @@ def bind_tree(node: Expr, scope: Scope | None, aliases: dict[str, Expr]) -> Expr
         case Column(): return resolve(node, scope, aliases)
         case Unary(op, operand): return Unary(op, child(operand))
         case Binary(op, Row(left_items) as left, Row(right_items)) if comparable(op) and len(left_items) == len(right_items):
-            raise unsupported(left)
+            raise unsupported_expression(type(left).__name__)
         case In(Row(items) as operand, rows) if all(isinstance(row, Row) and len(row.items) == len(items) for row in rows):
-            raise unsupported(operand)
+            raise unsupported_expression(type(operand).__name__)
         case Row(): raise SQLError("row value misused")
         case Binary(K.IS, left, right) if (word := truth_name(right, scope)) and word not in aliases:
             return Binary(K.IS, Unary(K.NOT, Unary(K.NOT, child(left))), Literal(int(word == "true")))
@@ -214,4 +211,4 @@ def bind_tree(node: Expr, scope: Scope | None, aliases: dict[str, Expr]) -> Expr
         case In(operand, items): return In(child(operand), tuple(map(child, items)))
         case Like(op, operand, pattern, escape):
             return Like(op, child(operand), child(pattern), None if escape is None else child(escape))
-    raise unsupported(node)
+    raise unsupported_expression(type(node).__name__)

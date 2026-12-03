@@ -3,7 +3,7 @@ from graphlib import CycleError, TopologicalSorter
 
 from .binder import bind, column_positions, is_constant, is_qualified, require_runnable, require_shallow
 from .btree import BTree
-from .errors import SQLError, malformed
+from .errors import SQLError, generated_primary_key, malformed, multiple_primary_keys, no_such
 from .evaluator import apply_affinity, evaluate, find_collation, fold
 from .index import Index, IndexTree, Order
 from .lexer import Lexer
@@ -22,7 +22,7 @@ def check_column(column: ColumnDef) -> None:
         raise SQLError(f"foreign key on {column.name} should reference only one column of table {key.table}")
     if column.generated is not None:
         if column.default is not None: raise SQLError("cannot use DEFAULT on a generated column")
-        if column.primary_key: raise SQLError("generated columns cannot be part of the PRIMARY KEY")
+        if column.primary_key: raise generated_primary_key()
     if (default := column.default) is None: return
     require_shallow(default)
     if not is_constant(default): raise SQLError(f"default value of column [{column.name}] is not constant")
@@ -35,7 +35,7 @@ def generation_order(table: Table) -> list[tuple[int, Expr]]:
     }
     graph: dict[int, list[int]] = {}
     for position, expr in exprs.items():
-        if ROWID in (used := column_positions(expr)): raise SQLError("no such column: rowid")
+        if ROWID in (used := column_positions(expr)): raise no_such("column", "rowid")
         graph[position] = [other for other in used if other in exprs]
     try: return [(position, exprs[position]) for position in TopologicalSorter(graph).static_order()]
     except CycleError as error:
@@ -68,7 +68,7 @@ def build_index(statement: CreateIndex, table: Table, open_tree: Callable[[Order
     collations: list[str] = []
     for column in statement.columns:
         if (position := table.position(column.name)) is None:
-            raise SQLError(f"no such column: {column.name}")
+            raise no_such("column", column.name)
         positions.append(position)
         collations.append(table.collations[position] if column.collation is None else find_collation(column.collation))
     tree = open_tree(Order(collations, [column.descending for column in statement.columns]))
@@ -108,12 +108,12 @@ def build_table(statement: CreateTable, tree: BTree) -> Table:
         if (name := fold(column.name)) in positions: raise SQLError(f"duplicate column name: {column.name}")
         positions[name] = position; check_column(column)
     if sum(column.primary_key for column in statement.columns) + bool(statement.primary_key) > 1:
-        raise SQLError(f'table "{statement.name}" has more than one primary key')
+        raise multiple_primary_keys(statement.name)
     if all(column.generated is not None for column in statement.columns):
         raise SQLError("must have at least one non-generated column")
     primary = resolve(positions, statement.primary_key)
     if any(statement.columns[position].generated is not None for position in primary):
-        raise SQLError("generated columns cannot be part of the PRIMARY KEY")
+        raise generated_primary_key()
     keys = tuple(resolve(positions, names) for names in statement.uniques)
     for foreign in statement.foreign_keys: check_foreign_key(positions, foreign)
     table = Table(statement.name, statement.columns, tree, primary, keys, statement.primary_slot)
