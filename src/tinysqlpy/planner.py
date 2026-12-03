@@ -67,10 +67,12 @@ def comparison_class(affinity: Affinity) -> Affinity: return Affinity.NUMERIC if
 def usable(affinity: Affinity, column: Affinity) -> bool: return affinity is Affinity.BLOB or affinity is comparison_class(column)
 
 
-def sides(node: Binary, table: Table, offset: int) -> Iterator[tuple[BoundColumn, Expr, bool]]:
-    for flipped, (column, other) in enumerate(((node.left, node.right), (node.right, node.left))):
-        if not isinstance(column, BoundColumn) or not offset <= column.index <= offset + len(table.columns): continue
-        if only_before(other, offset): yield column, other, bool(flipped)
+def sides(condition: Expr | None, table: Table, offset: int) -> Iterator[tuple[Binary, T, BoundColumn, Expr]]:
+    for node in conjuncts(condition):
+        if not isinstance(node.op, T): continue
+        for flipped, (column, other) in enumerate(((node.left, node.right), (node.right, node.left))):
+            if not isinstance(column, BoundColumn) or not offset <= column.index <= offset + len(table.columns): continue
+            if only_before(other, offset): yield node, FLIPPED.get(node.op, node.op) if flipped else node.op, column, other
 
 
 def add_bounds(lookup: Lookup, limits: list[Limit], collation: str, affinity: Affinity) -> None:
@@ -98,18 +100,16 @@ def lookup_for(index: Index, table: Table, found: dict[int, Match], bounds: dict
 def plan(condition: Expr | None, table: Table, offset: int) -> Lookup | RowidLookup | None:
     found: dict[int, Match] = {}
     bounds: dict[int, list[Limit]] = {}
-    for node in conjuncts(condition):
-        for column, other, flipped in sides(node, table, offset):
-            if table.is_rowid(column.index - offset):
-                if node.op is T.EQ: return RowidLookup(other)
-                continue
-            affinity, collation = comparison_rules(column, other)
-            if not usable(affinity, column.affinity): continue
-            position = column.index - offset - 1
-            if node.op is T.EQ: found.setdefault(position, (other, affinity, collation)); continue
-            if not isinstance(node.op, T): continue
-            affinity, collation = comparison_rules(node.left, node.right)
-            bounds.setdefault(position, []).append((FLIPPED[node.op] if flipped else node.op, other, affinity, collation))
+    for node, op, column, other in sides(condition, table, offset):
+        rowid = table.is_rowid(column.index - offset)
+        if rowid and op is T.EQ: return RowidLookup(other)
+        if rowid: continue
+        affinity, collation = comparison_rules(column, other)
+        if not usable(affinity, column.affinity): continue
+        position = column.index - offset - 1
+        if op is T.EQ: found.setdefault(position, (other, affinity, collation)); continue
+        affinity, collation = comparison_rules(node.left, node.right)
+        bounds.setdefault(position, []).append((op, other, affinity, collation))
     lookups = (lookup_for(index, table, found, bounds) for index in table.indexes)
     return max(filter(None, lookups), key=rank, default=None)
 
