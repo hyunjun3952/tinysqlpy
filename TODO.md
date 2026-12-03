@@ -38,6 +38,13 @@ SQLite 동작: 자동 인덱스 번호는 텍스트 순서(번호가 어긋나�
 
 - [ ] `CREATE VIEW` (서브쿼리 위에 얹음)
 
+## 7. 에러 정리
+
+- [ ] `errors.py`: `SQLError`가 `ValueError` 대신 `Exception`을 상속 (내부 버그의 `ValueError`가 `SQLError`로 위장되지 않게)
+- [ ] 흩어진 에러 팩토리(`unique_error`, `rowid_error`, `read_only`, `unsupported`, `misuse`)를 `errors.py`로 모을지 검토
+
+서브클래스(`IntegrityError`, `OperationalError` 등)는 오류 종류로 분기하는 호출자가 생길 때 판단.
+
 ## 필요해지면
 
 - 트리거, 윈도우 함수, `PRAGMA`, `ATTACH`, WAL, `WITHOUT ROWID`
