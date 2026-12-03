@@ -46,6 +46,13 @@ SQLite 동작: 자동 인덱스 번호는 텍스트 순서(번호가 어긋나�
 
 서브클래스(`IntegrityError`, `OperationalError` 등)는 오류 종류로 분기하는 호출자가 생길 때 판단.
 
+## 8. 삽입 CPU 비용
+
+`bench.py`에서 `insert in transaction`(행당 약 0.1ms)이 `insert in one statement`의 5배. 프로파일상 토크나이즈·파싱 약 30%, B-tree `store`/`change` 약 30%로 퍼져 있어 단일 병목은 없음. 구조 변경 필요.
+
+- [ ] 문장당 토크나이즈·파싱 비용 줄이기
+- [ ] 문장당 B-tree 저장 비용 줄이기
+
 ## 필요해지면
 
 - 트리거, 윈도우 함수, `PRAGMA`, `ATTACH`, WAL, `WITHOUT ROWID`
