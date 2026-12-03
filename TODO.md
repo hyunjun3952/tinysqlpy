@@ -55,6 +55,33 @@ SQLite 동작: 자동 인덱스 번호는 텍스트 순서(번호가 어긋나�
 - [x] `BTree.last`가 노드를 복사하지 않고 캐시된 파싱 결과를 씀(문장당 약 2µs)
 - [ ] `balance`의 `used()` 합산(문장당 약 2µs), 렉서·파서(약 12µs): 함수 하나가 아니라 토큰 12개마다 드는 비용이 퍼져 있어 한 방에 줄일 곳이 없음
 
+## 9. `code-convention.md` 개선
+
+`git log` 72개 커밋과 현재 코드를 대조한 결과: 규칙 위반은 거의 없음(주석 2줄은 출처 URL, `else`는 한 줄짜리 5곳, 130자 초과 0줄). 고칠 곳은 빠진 규칙과 모호한 규칙.
+
+- [ ] helper 규칙 추가: 호출 지점이 한 곳인 함수는 호출자에 합침. 예외는 파서 규칙 메서드, `FUNCTIONS`/`OPERATIONS` 테이블 항목, 공개 진입점. 중복을 피하려고 helper를 만들기 전에 중복이 필요 없는 방법을 먼저 찾음. 근거: `7e17a00` 분리 → `12d8a3b` 평탄화, `fb7124e` 에러 팩토리 모음 → 호출 한 곳짜리 다시 인라인
+- [ ] `match`와 `if` 선택 기준을 구체화. 근거: `dd6065a` `match`를 `if`로 → `9c4dda9` parser의 `match` 복원
+- [ ] 한 줄 문장 허용 범위 명시: `a; b`, `if ...: a; continue`, 한 줄 `else: x`(현재 5곳)
+- [ ] 출처 URL 주석 예외(`tokens.py`, `keywords.py` 첫 줄)를 규칙에 적거나 두 줄을 지움
+- [ ] 기본 인자에 함수 호출 금지(ruff B008)와 모듈 상수(`NULL = Literal(None)`) 위치 규칙
+- [ ] 함수 길이 상한은 필요할 때 정함. 지금은 `select` 47줄이 유일한 40줄 초과
+- [ ] "SQLite 메시지 문구" 규칙이 `code-convention.md`와 `CLAUDE.md` Architecture에 겹쳐 있음. 한 곳만 남김
+- [ ] `CLAUDE.md`의 "Do only what was asked"와 정리 규칙이 충돌하지 않게, 무관한 helper 정리는 요청이 있을 때만 한다고 정함
+
+## 10. `testing.md` 개선
+
+`git log`와 `tests/`(10개 파일, 3813줄)를 대조한 결과: 규칙은 대체로 지켜지고 있음. 빠진 규칙과 어긋난 곳이 있음.
+
+- [ ] 임시 파일 정리: 규칙은 `addCleanup`인데 `test_index.py:119`, `test_main.py:45`, `test_main.py:51`은 `with tempfile.TemporaryDirectory()`를 씀. 규칙을 "`with`도 허용"으로 바꾸거나 세 곳을 `addCleanup`으로 맞춤
+- [ ] 중복 테스트 규칙 추가: 같은 동작을 두 번 검증하거나 관찰할 수 없는 동작을 지키는 테스트는 만들지 않음. 근거: `0ef3b76`, `8af690a`가 중복·무의미 테스트를 뒤늦게 지움, `17ed8bd`가 규칙에 맞게 일괄 수정
+- [ ] 환경 의존 테스트 규칙 추가: 루트 권한, OS 등 환경에 따라 달라지는 테스트는 건너뛰는 조건을 명시. 근거: `68ad21e`
+- [ ] `assertRaises`에서 메시지를 확인하지 않는 곳(`test_database.py:1082`, `1137`, `1153`, `1160`, `1634`, `test_main.py:55`)은 크래시·인터럽트 주입이라 예외를 규칙에 적음
+- [ ] `sqlite3` 비교는 `test_btree`, `test_database`, `test_index`, `test_pager`에만 있음. 어느 파일에서 비교해야 하는지(데이터 출력이 있는 테스트) 범위를 적음
+- [ ] 파일 크기: `test_database.py`가 1918줄, 테스트 148개, `TestCase` 37개. 새 테스트를 어느 클래스에 넣는지 기준이 없음. 분할 기준 또는 클래스 배치 규칙 추가
+- [ ] 워크플로 "Commit and push as `CLAUDE.md` says"가 세션이 지정한 개발 브랜치와 충돌해 `main`에 push된 일이 있음. push 대상 브랜치를 명시
+- [ ] `bench.py`가 행 수를 단언하는데 `testing.md`에 언급이 없음. 벤치 변경 때 `bench.py`를 실행하는지 정함
+- [ ] 워크플로의 "`TODO.md` 항목을 체크"와 새 항목 추가 시점(일을 시작할 때 / 끝낼 때)을 정함
+
 ## 필요해지면
 
 - 트리거, 윈도우 함수, `PRAGMA`, `ATTACH`, WAL, `WITHOUT ROWID`
