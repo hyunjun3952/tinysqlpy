@@ -12,6 +12,8 @@ from .tokens import TokenKind as T
 from .values import Record, Value
 
 type Bound = tuple[Expr, Affinity, bool]
+type Match = tuple[Expr, Affinity, str]
+type Limit = tuple[T, Expr, Affinity, str]
 
 RANGES = {T.LT: (False, False), T.LTE: (False, True), T.GT: (True, False), T.GTE: (True, True)}
 FLIPPED = {T.LT: T.GT, T.LTE: T.GTE, T.GT: T.LT, T.GTE: T.LTE}
@@ -65,15 +67,42 @@ def comparison_class(affinity: Affinity) -> Affinity: return Affinity.NUMERIC if
 def usable(affinity: Affinity, column: Affinity) -> bool: return affinity is Affinity.BLOB or affinity is comparison_class(column)
 
 
+def sides(node: Binary, table: Table, offset: int) -> Iterator[tuple[BoundColumn, Expr, bool]]:
+    for flipped, (column, other) in enumerate(((node.left, node.right), (node.right, node.left))):
+        if not isinstance(column, BoundColumn) or not offset <= column.index <= offset + len(table.columns): continue
+        if only_before(other, offset): yield column, other, bool(flipped)
+
+
+def add_bounds(lookup: Lookup, limits: list[Limit], collation: str, affinity: Affinity) -> None:
+    for op, other, rule_affinity, rule in limits:
+        if rule != collation or not usable(rule_affinity, affinity): continue
+        is_low, inclusive = RANGES[op]
+        if is_low and lookup.low is None: lookup.low = other, rule_affinity, inclusive
+        if not is_low and lookup.high is None: lookup.high = other, rule_affinity, inclusive
+
+
+def lookup_for(index: Index, table: Table, found: dict[int, Match], bounds: dict[int, list[Limit]]) -> Lookup | None:
+    order = index.tree.order
+    keys: list[tuple[Expr, Affinity]] = []
+    for position, collation in zip(index.positions, order.collations, strict=True):
+        if (match := found.get(position)) is None or match[2] != collation: break
+        keys.append((match[0], match[1]))
+    lookup = Lookup(index, keys)
+    if len(keys) < len(index.positions) and not order.descending[len(keys)]:
+        position = index.positions[len(keys)]
+        add_bounds(lookup, bounds.get(position, []), order.collations[len(keys)], table.affinities[position])
+    if not keys and lookup.low is None and lookup.high is None: return None
+    return lookup
+
+
 def plan(condition: Expr | None, table: Table, offset: int) -> Lookup | RowidLookup | None:
-    found: dict[int, tuple[Expr, Affinity, str]] = {}
-    bounds: dict[int, list[tuple[T, Expr, Affinity, str]]] = {}
+    found: dict[int, Match] = {}
+    bounds: dict[int, list[Limit]] = {}
     for node in conjuncts(condition):
-        for flipped, (column, other) in enumerate(((node.left, node.right), (node.right, node.left))):
-            if not isinstance(column, BoundColumn) or not offset <= column.index <= offset + len(table.columns): continue
-            if not only_before(other, offset): continue
-            if node.op is T.EQ and table.is_rowid(column.index - offset): return RowidLookup(other)
-            if table.is_rowid(column.index - offset): continue
+        for column, other, flipped in sides(node, table, offset):
+            if table.is_rowid(column.index - offset):
+                if node.op is T.EQ: return RowidLookup(other)
+                continue
             affinity, collation = comparison_rules(column, other)
             if not usable(affinity, column.affinity): continue
             position = column.index - offset - 1
@@ -81,23 +110,8 @@ def plan(condition: Expr | None, table: Table, offset: int) -> Lookup | RowidLoo
             if not isinstance(node.op, T): continue
             affinity, collation = comparison_rules(node.left, node.right)
             bounds.setdefault(position, []).append((FLIPPED[node.op] if flipped else node.op, other, affinity, collation))
-    best: Lookup | None = None
-    for index in table.indexes:
-        order = index.tree.order
-        keys: list[tuple[Expr, Affinity]] = []
-        for position, collation in zip(index.positions, order.collations, strict=True):
-            if (match := found.get(position)) is None or match[2] != collation: break
-            keys.append((match[0], match[1]))
-        lookup = Lookup(index, keys)
-        if len(keys) < len(index.positions) and not order.descending[len(keys)]:
-            position, collation = index.positions[len(keys)], order.collations[len(keys)]
-            for op, other, affinity, rule in bounds.get(position, []):
-                if rule != collation or not usable(affinity, table.affinities[position]): continue
-                if RANGES[op][0] and lookup.low is None: lookup.low = other, affinity, RANGES[op][1]
-                if not RANGES[op][0] and lookup.high is None: lookup.high = other, affinity, RANGES[op][1]
-        if not keys and lookup.low is None and lookup.high is None: continue
-        if best is None or rank(lookup) > rank(best): best = lookup
-    return best
+    lookups = (lookup_for(index, table, found, bounds) for index in table.indexes)
+    return max(filter(None, lookups), key=rank, default=None)
 
 
 def rank(lookup: Lookup) -> tuple[int, int]: return len(lookup.keys), (lookup.low is not None) + (lookup.high is not None)
