@@ -9,7 +9,7 @@ from operator import sub
 from typing import Any
 
 from .btree import MAX_DEPTH, visit
-from .errors import SQLError, malformed
+from .errors import malformed, unique_error
 from .evaluator import collate, sort_key
 from .pager import Pager
 from .record import decode_record, encode_record, encode_varint, read_varint
@@ -332,7 +332,7 @@ class Index:
     def check(self, values: Record) -> None:
         if not self.unique or None in (key := self.key(values)): return
         if self.tree.order.key(key) in self.taken or any(payload not in self.gone for payload in self.tree.seek(key)):
-            raise SQLError(f"UNIQUE constraint failed: {self.label}")
+            raise unique_error(self.label)
 
     def add(self, rowid: int, values: Record) -> None:
         self.check(values)

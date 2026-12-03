@@ -7,7 +7,7 @@ from contextlib import suppress
 from io import FileIO
 from typing import IO
 
-from .errors import SQLError, malformed
+from .errors import SQLError, malformed, read_only
 
 MAGIC = b"SQLite format 3\x00"
 JOURNAL_MAGIC = bytes.fromhex("d9d505f920a163d7")
@@ -92,9 +92,6 @@ def recover(path: str, file: IO[bytes]) -> None:
     with open(path, "rb") as source: journal = source.read()
     if file.seek(0, os.SEEK_END): replay(journal, file)
     discard_journal(path)
-
-
-def read_only() -> SQLError: return SQLError("attempt to write a readonly database")
 
 
 def new_header(page_size: int) -> bytes:

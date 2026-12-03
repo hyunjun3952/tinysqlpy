@@ -9,7 +9,7 @@ from .aggregates import compute, representative
 from .binder import Scope, bind, find_call, lift, require_shallow
 from .btree import BTree
 from .catalog import AUTO_INDEX, auto_index, build_index, build_table, index_sql, require_supported, schema_row, schema_sql
-from .errors import SQLError, malformed
+from .errors import SQLError, malformed, unique_error
 from .evaluator import (
     apply_affinity,
     collate,
@@ -126,12 +126,8 @@ def finish_row(table: Table, rowid: int, values: list[Value]) -> Record:
     return tuple(values)
 
 
-def unique_error(table: Table, column_name: str) -> SQLError:
-    return SQLError(f"UNIQUE constraint failed: {table.name}.{column_name}")
-
-
 def rowid_error(table: Table) -> SQLError:
-    return unique_error(table, "rowid" if table.rowid_column is None else table.columns[table.rowid_column].name)
+    return unique_error(f"{table.name}.{'rowid' if table.rowid_column is None else table.columns[table.rowid_column].name}")
 
 
 def bind_optional(
