@@ -193,11 +193,12 @@ class Parser:
         return node
 
     def name(self) -> str:
-        token = self.peek(); kind = token.kind
-        if kind is T.IDENT or (kind is T.KEYWORD and token.value not in RESERVED_KEYWORDS): text = token.text(self.src)
-        elif kind is T.QUOTED_IDENT: text = token.value[0]
-        elif kind is T.STR: text = token.value
-        else: raise self.error()
+        match (token := self.peek()).kind:
+            case T.IDENT: text = token.text(self.src)
+            case T.QUOTED_IDENT: text = token.value[0]
+            case T.STR: text = token.value
+            case T.KEYWORD if token.value not in RESERVED_KEYWORDS: text = token.text(self.src)
+            case _: raise self.error()
         self.advance()
         return text
 
