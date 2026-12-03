@@ -962,6 +962,7 @@ class FileTest(FileTestCase):
             with contextlib.suppress(RecursionError): nested(depth, lambda: database.execute("SELECT 1"))
         self.assertEqual(sys.getrecursionlimit(), limit)
 
+    @unittest.skipIf(os.name != "nt" and os.geteuid() == 0, "root ignores file permissions")
     def test_read_only_file(self):
         self.file_database(["CREATE TABLE t(a)", "INSERT INTO t VALUES (1)"]).close()
         os.chmod(self.path, stat.S_IREAD)
