@@ -49,18 +49,13 @@ def default_row(table: Table) -> Record:
     )
 
 
-def schema_sql(sql: str, statement: CreateTable) -> str:
+def schema_sql(sql: str, statement: CreateTable | CreateIndex) -> str:
     tokens = Lexer(sql).tokenize()
-    first = tokens[5 if statement.if_not_exists else 2]
+    unique = isinstance(statement, CreateIndex) and statement.unique
+    first = tokens[(5 if statement.if_not_exists else 2) + unique]
     last = tokens[-3] if tokens[-2].kind is T.SEMICOLON else tokens[-2]
-    return f"CREATE TABLE {sql[first.start:last.end]}"
-
-
-def index_sql(sql: str, statement: CreateIndex) -> str:
-    tokens = Lexer(sql).tokenize()
-    first = tokens[(5 if statement.if_not_exists else 2) + statement.unique]
-    last = tokens[-3] if tokens[-2].kind is T.SEMICOLON else tokens[-2]
-    return f"CREATE {'UNIQUE ' if statement.unique else ''}INDEX {sql[first.start:last.end]}"
+    head = "TABLE" if isinstance(statement, CreateTable) else f"{'UNIQUE ' if unique else ''}INDEX"
+    return f"CREATE {head} {sql[first.start:last.end]}"
 
 
 def build_index(statement: CreateIndex, table: Table, open_tree: Callable[[Order], IndexTree]) -> Index:

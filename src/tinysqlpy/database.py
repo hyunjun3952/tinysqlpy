@@ -8,7 +8,7 @@ from typing import Any
 from .aggregates import compute, representative
 from .binder import Scope, bind, find_call, lift, require_shallow
 from .btree import BTree
-from .catalog import AUTO_INDEX, auto_index, build_index, build_table, index_sql, require_supported, schema_row, schema_sql
+from .catalog import AUTO_INDEX, auto_index, build_index, build_table, require_supported, schema_row, schema_sql
 from .errors import SQLError, check_error, locked, malformed, no_such, not_null_error, reserved_name, unique_error
 from .evaluator import (
     apply_affinity,
@@ -426,7 +426,7 @@ class Database:
         index = build_index(statement, table, lambda order: IndexTree.create(self.pager, order))
         with staged([index]):
             for rowid, values in table.scan(): index.add(rowid, values)
-        row =("index", statement.name, table.name, index.tree.root, index_sql(sql, statement))
+        row =("index", statement.name, table.name, index.tree.root, schema_sql(sql, statement))
         schema = self.schema()
         schema.put(max((rowid for rowid, _ in schema.scan()), default=0) + 1, encode_record(row))
         self.pager.set_header(SCHEMA_COOKIE, self.pager.header(SCHEMA_COOKIE) + 1)
