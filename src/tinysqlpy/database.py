@@ -469,7 +469,8 @@ class Database:
                 rowid = new_rowid(given.pop(ROWID, None), last, table, rows)
                 new = {position: evaluate(expr) for position, expr in given.items()}
                 _, values = build_row(table, rowid, table.defaults, new)
-                if rowid in table or rowid in rows: raise unique_error(table.rowid_label)
+                taken = rowid in rows or (last is not None and rowid <= last and rowid in table)
+                if taken: raise unique_error(table.rowid_label)
                 for index in table.indexes: index.add(rowid, values)
                 rows[rowid] = values; last = rowid if last is None else max(last, rowid)
             table.insert(rows)

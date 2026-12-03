@@ -4,6 +4,7 @@ import sqlite3
 import tempfile
 import unittest
 from typing import override
+from unittest import mock
 
 from tinysqlpy.btree import PARSED_BYTES, BTree, Node
 from tinysqlpy.errors import SQLError
@@ -169,6 +170,60 @@ class RandomChangeTest(BTreeTestCase):
         pager.commit()
         self.assertEqual(pager.header(FREE_COUNT), pager.size - 1)
         self.assertEqual(self.sqlite("PRAGMA integrity_check"), [[("ok",)]])
+
+
+class AppendTest(BTreeTestCase):
+    def leaves(self, tree, number=None):
+        number = tree.root if number is None else number
+        node = tree.load(number, MAX_INT, 0)
+        if node.leaf: yield number, node; return
+        for _, child in node.entries: yield from self.leaves(tree, int.from_bytes(child))
+
+    def test_appended_pages_match_rewritten_pages(self):
+        for page_size, size in [(512, 20), (4096, 60), (65536, 300)]:
+            with self.subTest(page_size=page_size):
+                self.create(page_size)
+                pager = self.pager()
+                expected: Blobs = {}
+                tree = BTree(pager, ROOT)
+                for rowid in range(1, 2500): self.change(tree, expected, rowid, b"x" * (rowid % size))
+                for number, node in self.leaves(tree):
+                    page = pager.read(number)
+                    tree.rewrite(number, node)
+                    self.assertEqual(pager.read(number), page, number)
+                pager.commit(); pager.close()
+                self.assert_file(expected)
+
+    def test_append_patches_the_cached_page(self):
+        self.create()
+        pager = self.pager()
+        tree = BTree(pager, ROOT)
+        tree.put(1, encode_record((b"a",)))
+        with mock.patch.object(tree, "rewrite", wraps=tree.rewrite) as rewrite:
+            tree.put(2, encode_record((b"b",)))
+            tree.put(3, encode_record((b"c",)))
+            rewrite.assert_not_called()
+            tree.put(2, encode_record((b"d",)))
+            rewrite.assert_called_once()
+        self.assertEqual(self.rows(tree), {1: b"a", 2: b"d", 3: b"c"})
+
+    def test_append_to_a_page_with_free_blocks(self):
+        for page_size in (512, 4096):
+            with self.subTest(page_size=page_size):
+                self.create(page_size)
+                self.sqlite(
+                    "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 400) "
+                    "INSERT INTO t SELECT zeroblob(i % 23) FROM n",
+                    "DELETE FROM t WHERE rowid % 3 = 0 OR rowid % 7 = 0",
+                )
+                expected = {rowid: bytes(value) for rowid, value in self.sqlite("SELECT rowid, zeroblob(length(a)) FROM t")[0]}
+                pager = self.pager()
+                tree = BTree(pager, ROOT)
+                self.assertEqual(self.rows(tree), expected)
+                for rowid in range(401, 700): self.change(tree, expected, rowid, bytes(rowid % 19))
+                self.assertEqual(self.rows(tree), expected)
+                pager.commit(); pager.close()
+                self.assert_file(expected)
 
 
 class NewTreeTest(BTreeTestCase):

@@ -48,10 +48,11 @@ SQLite 동작: 자동 인덱스 번호는 텍스트 순서(번호가 어긋나�
 
 ## 8. 삽입 CPU 비용
 
-`bench.py`에서 `insert in transaction`(행당 약 0.1ms)이 `insert in one statement`의 5배. 프로파일상 토크나이즈·파싱 약 30%, B-tree `store`/`change` 약 30%로 퍼져 있어 단일 병목은 없음. 구조 변경 필요.
+`bench.py`에서 `insert in transaction`(행당 약 87µs)이 `insert in one statement`(행당 약 19µs)의 4~5배. 문장당 비용: 파싱 14µs, B-tree 쓰기 약 40µs(페이지 전체 재직렬화, `used` 합산, 탐색), 나머지는 바인드·인코딩·래퍼.
 
-- [ ] 문장당 토크나이즈·파싱 비용 줄이기
-- [ ] 문장당 B-tree 저장 비용 줄이기
+- [x] 리프 끝에 덧붙일 때 캐시된 페이지에 셀만 패치(`BTree.append`), 새 rowid가 `last`보다 크면 중복 탐색 생략: 문장당 86µs에서 70µs
+- [ ] 페이지 가득 찬 뒤 분할: 왼쪽 형제와 합쳐 균등 분배(`balance`)해서 순차 삽입 때 페이지가 절반만 참
+- [ ] `balance`의 `used()` 합산(문장당 약 3µs), `last_rowid` 탐색(약 4µs), 렉서·파서(약 14µs)
 
 ## 필요해지면
 

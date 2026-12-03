@@ -173,6 +173,26 @@ class BTree:
     def fits(self, number: int, size: int) -> bool: return size <= self.pager.usable - page_start(number)
 
     def store(self, number: int, node: Node) -> None:
+        if not self.append(number, node): self.rewrite(number, node)
+
+    def append(self, number: int, node: Node) -> bool:
+        start, page = page_start(number), self.pager.read(number)
+        if not node.leaf or page[start] != LEAF: return False
+        if (parsed := self.pager.parsed.get((page, start, self.pager.usable))) is None: return False
+        old = parsed[1]
+        if len(node.entries) != (count := len(old)) + 1 or tuple(node.entries[:-1]) != old: return False
+        cell = node.entries[-1][1]
+        content = int.from_bytes(page[start + 5:start + 7]) or 65536
+        if (top := content - len(cell)) < (pointers := start + 8) + 2 * (count + 1): return False
+        grown = bytearray(page)
+        grown[top:content] = cell
+        struct.pack_into(">HH", grown, start + 3, count + 1, top % 65536)
+        struct.pack_into(">H", grown, pointers + 2 * count, top)
+        self.pager.write(number, stored := bytes(grown))
+        self.remember((stored, start, self.pager.usable), (True, tuple(node.entries), b""))
+        return True
+
+    def rewrite(self, number: int, node: Node) -> None:
         start = page_start(number)
         page = bytearray(self.pager.page_size)
         page[:start] = self.pager.read(number)[:start]
