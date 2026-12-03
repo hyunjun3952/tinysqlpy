@@ -131,10 +131,20 @@ class ColumnDef:  # column definition in create table
     stored: bool = False
 
 @dataclass
+class TableForeignKey:  # foreign key (a, b) references ...
+    columns: tuple[str, ...]
+    key: ForeignKey
+
+@dataclass
 class CreateTable:  # create table statement
     name: str
     columns: tuple[ColumnDef, ...]
     if_not_exists: bool = False
+    primary_key: tuple[str, ...] = ()
+    primary_slot: int = 0
+    uniques: tuple[tuple[str, ...], ...] = ()
+    checks: tuple[Check, ...] = ()
+    foreign_keys: tuple[TableForeignKey, ...] = ()
 
 @dataclass
 class DropTable:

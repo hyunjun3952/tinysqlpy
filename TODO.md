@@ -4,17 +4,17 @@
 
 `CREATE TABLE`의 `PRIMARY KEY (a, b)`, `UNIQUE (a, b)`, `CHECK`, `FOREIGN KEY (a) REFERENCES t(x)`, 앞에 붙는 `CONSTRAINT name`.
 
-- [ ] `nodes.py`: `CreateTable`에 `primary_key`, `uniques`, `checks`, `foreign_keys` 추가
-- [ ] `parser.py`: 컬럼 정의 뒤에 테이블 제약을 읽음. `check()`와 `foreign_key()` 재사용
-- [ ] `table.py`: `unique_positions`를 `unique_keys`(컬럼 제약 먼저, 테이블 제약 나중, 같은 키는 첫 번째만)로 바꿈. 컬럼 하나짜리 `INTEGER` 테이블 PK는 rowid 별칭. 복합 PK 컬럼은 NOT NULL
-- [ ] `catalog.py`: 검증과 `auto_index` 일반화
+- [x] `nodes.py`: `CreateTable`에 `primary_key`, `uniques`, `checks`, `foreign_keys` 추가
+- [x] `parser.py`: 컬럼 정의 뒤에 테이블 제약을 읽음. `check()`와 `foreign_key()` 재사용
+- [x] `table.py`: `unique_positions`를 `unique_keys`(컬럼 제약 먼저, 테이블 제약 나중, 같은 키는 첫 번째만)로 바꿈. 컬럼 하나짜리 `INTEGER` 테이블 PK는 rowid 별칭. 복합 PK 컬럼은 NOT NULL
+- [x] `catalog.py`: 검증과 `auto_index` 일반화
   - `no such column: x`
   - `table "t" has more than one primary key`
   - `generated columns cannot be part of the PRIMARY KEY`
   - `number of columns in foreign key does not match the number of columns in the referenced table`
   - `unknown column "x" in foreign key definition`
-- [ ] `database.py`: `read_schema`, `load_auto_index`, `create_table`, `finish_row`를 `unique_keys`에 맞춤
-- [ ] 테스트: 파서, `sqlite3` 비교, 복합 인덱스 조회(`Table.scan` 횟수), 파일 왕복과 `integrity_check`. 자동 인덱스 번호가 섞이는 `b UNIQUE, unique(a)` 포함. `test_unsupported_tables`에서 `pair` 제거
+- [x] `database.py`: `read_schema`, `load_auto_index`, `create_table`, `finish_row`를 `unique_keys`에 맞춤
+- [x] 테스트: 파서, `sqlite3` 비교, 복합 인덱스 조회(`Table.scan` 횟수), 파일 왕복과 `integrity_check`. 자동 인덱스 번호가 섞이는 `b UNIQUE, unique(a)` 포함. `test_unsupported_tables`에서 `pair` 제거
 
 SQLite 동작: 자동 인덱스 번호는 텍스트 순서(번호가 어긋나면 파일을 읽을 때 인덱스 트리가 뒤바뀜). 하지 않는 것: FK 강제, 제약 안의 `ASC`/`DESC`/`COLLATE`, `PRIMARY KEY (a, a)`.
 

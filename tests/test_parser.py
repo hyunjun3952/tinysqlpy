@@ -32,6 +32,7 @@ from tinysqlpy.nodes import (
     Row,
     Select,
     Star,
+    TableForeignKey,
     TableRef,
     Unary,
     Update,
@@ -63,6 +64,55 @@ class CreateTableTest(ParserTestCase):
 
     def test_if_not_exists(self):
         self.assertEqual(parse_stmt("CREATE TABLE IF NOT EXISTS t(a)"), CreateTable("t", (ColumnDef("a"),), True))
+
+    def test_table_constraints(self):
+        a, b = ColumnDef("a"), ColumnDef("b")
+        check = Binary(T.GT, Column(("a",)), Literal(0))
+        for body, expected in [
+            ("a, b, PRIMARY KEY (a, b)", CreateTable("t", (a, b), primary_key=("a", "b"))),
+            ("a, b, UNIQUE (a), UNIQUE (b, a)", CreateTable("t", (a, b), uniques=(("a",), ("b", "a")))),
+            (
+                "a, b, UNIQUE (a), PRIMARY KEY (b), UNIQUE (b, a)",
+                CreateTable("t", (a, b), primary_key=("b",), primary_slot=1, uniques=(("a",), ("b", "a"))),
+            ),
+            (
+                "a, b, UNIQUE (b), PRIMARY KEY (a)",
+                CreateTable("t", (a, b), primary_key=("a",), primary_slot=1, uniques=(("b",),)),
+            ),
+            ("a, b, CHECK (a > 0)", CreateTable("t", (a, b), checks=(Check(check, "a > 0"),))),
+            ("a, b, CONSTRAINT pos CHECK (a > 0)", CreateTable("t", (a, b), checks=(Check(check, "pos"),))),
+            ("a, b, CONSTRAINT k UNIQUE (a)", CreateTable("t", (a, b), uniques=(("a",),))),
+            ("a, b, CONSTRAINT k PRIMARY KEY (a)", CreateTable("t", (a, b), primary_key=("a",))),
+            (
+                "a, b, FOREIGN KEY (a) REFERENCES p(x)",
+                CreateTable("t", (a, b), foreign_keys=(TableForeignKey(("a",), ForeignKey("p", ("x",))),)),
+            ),
+            (
+                "a, b, CONSTRAINT f FOREIGN KEY (a, b) REFERENCES p ON DELETE CASCADE, UNIQUE (b)",
+                CreateTable(
+                    "t", (a, b), uniques=(("b",),),
+                    foreign_keys=(TableForeignKey(("a", "b"), ForeignKey("p", (), "CASCADE")),),
+                ),
+            ),
+        ]:
+            with self.subTest(body=body):
+                self.assertEqual(parse_stmt(f"CREATE TABLE t({body})"), expected)
+
+    def test_table_constraint_errors(self):
+        for sql, message in [
+            ("CREATE TABLE t(PRIMARY KEY (a))", 'near "PRIMARY": syntax error'),
+            ("CREATE TABLE t(a, UNIQUE (a), b)", 'near "b": syntax error'),
+            ("CREATE TABLE t(a, UNIQUE (a),)", 'near ")": syntax error'),
+            ("CREATE TABLE t(a, UNIQUE a)", 'near "a": syntax error'),
+            ("CREATE TABLE t(a, UNIQUE (a DESC))", 'near "DESC": syntax error'),
+            ("CREATE TABLE t(a, UNIQUE (a COLLATE nocase))", 'near "COLLATE": syntax error'),
+            ("CREATE TABLE t(a, CONSTRAINT k)", 'near ")": syntax error'),
+            ("CREATE TABLE t(a, CONSTRAINT k DEFAULT 1)", 'near "DEFAULT": syntax error'),
+            ("CREATE TABLE t(a, FOREIGN (a) REFERENCES p)", 'near "(": syntax error'),
+            ("CREATE TABLE t(a, FOREIGN KEY (a))", 'near ")": syntax error'),
+            ("CREATE TABLE t(a, PRIMARY KEY (a), PRIMARY KEY (a))", 'table "t" has more than one primary key'),
+        ]:
+            self.assert_error(sql, message)
 
     def test_names(self):
         for text, name in [

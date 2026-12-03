@@ -38,6 +38,7 @@ from .nodes import (
     Select,
     Star,
     Stmt,
+    TableForeignKey,
     TableRef,
     Unary,
     Update,
@@ -50,6 +51,7 @@ MAX_NESTING = 100
 CONSTANTS = {T.INTEGER, T.REAL, T.STR, T.BLOB, K.NULL, K.CURRENT_DATE, K.CURRENT_TIME, K.CURRENT_TIMESTAMP}
 PLAIN_LITERALS = {T.INTEGER, T.REAL, T.STR, T.BLOB}
 LIST_ENDS = {T.COMMA, T.RPAREN}
+TABLE_CONSTRAINTS = {K.CONSTRAINT, K.PRIMARY, K.UNIQUE, K.CHECK, K.FOREIGN}
 PREDICATES = {K.NOT, K.IS, K.IN, K.LIKE, K.GLOB, K.REGEXP, K.MATCH, K.BETWEEN, K.ISNULL, K.NOTNULL}
 LEVELS: dict[K | T, int] = {
     K.OR: 1, K.AND: AND_LEVEL, T.EQ: PREDICATE_LEVEL, T.NE: PREDICATE_LEVEL, **dict.fromkeys(PREDICATES, PREDICATE_LEVEL),
@@ -334,8 +336,31 @@ class Parser:
     def create_table(self) -> CreateTable:
         self.expect(K.CREATE); self.expect(K.TABLE)
         if if_not_exists := self.accept(K.IF) is not None: self.expect(K.NOT); self.expect(K.EXISTS)
-        name = self.name(); columns = self.parenthesized(self.column_def)
-        return CreateTable(name, columns, if_not_exists)
+        name = self.name(); self.expect(T.LPAREN)
+        columns = [self.column_def()]
+        while self.accept(T.COMMA):
+            if self.key(self.peek()) in TABLE_CONSTRAINTS: break
+            columns.append(self.column_def())
+        table = CreateTable(name, tuple(columns), if_not_exists)
+        if self.key(self.peek()) in TABLE_CONSTRAINTS:
+            self.table_constraint(table)
+            while self.accept(T.COMMA): self.table_constraint(table)
+        self.expect(T.RPAREN)
+        return table
+
+    def table_constraint(self, table: CreateTable) -> None:
+        constraint = self.name() if self.accept(K.CONSTRAINT) else None
+        match self.key(self.peek()):
+            case K.PRIMARY:
+                self.advance(); self.expect(K.KEY); columns = self.parenthesized(self.name)
+                if table.primary_key: self.semantic_error = SQLError(f'table "{table.name}" has more than one primary key')
+                table.primary_key = columns; table.primary_slot = len(table.uniques)
+            case K.UNIQUE: self.advance(); table.uniques += (self.parenthesized(self.name),)
+            case K.CHECK: self.advance(); table.checks += (self.check(constraint),)
+            case K.FOREIGN:
+                self.advance(); self.expect(K.KEY); columns = self.parenthesized(self.name); self.expect(K.REFERENCES)
+                table.foreign_keys += (TableForeignKey(columns, self.foreign_key()),)
+            case _: raise self.error()
 
     def following(self, *keys: K) -> bool: return self.key(self.tokens[self.pos + 1]) in keys
 

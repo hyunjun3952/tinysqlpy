@@ -1223,15 +1223,15 @@ class SqliteFileTest(FileTestCase):
 
     def test_unsupported_tables(self):
         self.sqlite(
-            "CREATE TABLE pair(a, b, PRIMARY KEY (a, b))", "CREATE TABLE bare(a PRIMARY KEY) WITHOUT ROWID",
+            "CREATE TABLE bare(a PRIMARY KEY) WITHOUT ROWID",
             "CREATE TABLE clock(a DEFAULT CURRENT_TIME)", "CREATE TABLE free(a)",
         )
-        database = self.file_database(["INSERT INTO free VALUES (1)", "CREATE TABLE IF NOT EXISTS pair(a)"])
-        for table in ("pair", "bare", "clock"):
+        database = self.file_database(["INSERT INTO free VALUES (1)", "CREATE TABLE IF NOT EXISTS bare(a)"])
+        for table in ("bare", "clock"):
             for sql in [f"SELECT * FROM {table}", f"INSERT INTO {table} VALUES (1)", f"DROP TABLE {table}"]:
                 with self.subTest(sql=sql), self.assertRaisesRegex(SQLError, f"unsupported table {table}: "):
                     database.execute(sql)
-        with self.assertRaisesRegex(SQLError, "table pair already exists"): database.execute("CREATE TABLE pair(a)")
+        with self.assertRaisesRegex(SQLError, "table bare already exists"): database.execute("CREATE TABLE bare(a)")
         self.assertEqual(database.execute("SELECT * FROM free"), [(1,)])
 
     def test_unrunnable_expressions_stay_readable(self):
@@ -1332,6 +1332,83 @@ class CreateTableTest(DatabaseTestCase):
             "g AS (a IS TRUE))", "INSERT INTO u VALUES ('x%', '!', 1)",
         ])
         self.assertEqual(database.execute("SELECT * FROM u"), [("x%", "!", 1, 0)])
+
+
+class TableConstraintTest(DatabaseTestCase):
+    setup = [
+        "CREATE TABLE t(a, b, c, PRIMARY KEY (a, b), UNIQUE (c), CONSTRAINT pos CHECK (c > 0), CHECK (a < 100))",
+        "CREATE TABLE k(id INTEGER, v, PRIMARY KEY (id), UNIQUE (id), UNIQUE (v))",
+        "CREATE TABLE m(x UNIQUE, y, z, UNIQUE (y, z), UNIQUE (x), PRIMARY KEY (z, y))",
+        "CREATE TABLE f(a, b, FOREIGN KEY (a, b) REFERENCES p(x, y), CONSTRAINT fk FOREIGN KEY (b) REFERENCES p)",
+        "INSERT INTO t VALUES (1, 1, 1), (1, 2, 2), (2, 1, 3)",
+        "INSERT INTO k VALUES (1, 'a'), (2, 'b')",
+        "INSERT INTO m VALUES (1, 1, 1), (2, 1, 2)",
+        "CREATE TABLE r(a INTEGER, b, UNIQUE (a), PRIMARY KEY (a), UNIQUE (b))", "INSERT INTO r VALUES (1, 1)",
+    ]
+
+    def test_insert(self):
+        for sql in [
+            "INSERT INTO t VALUES (2, 2, 4)", "INSERT INTO t VALUES ('1', 3, 5)", "INSERT INTO t VALUES (3, 3, NULL)",
+            "INSERT INTO k VALUES (NULL, 'c')", "INSERT INTO k(v) VALUES ('c'), ('d')", "INSERT INTO m VALUES (3, 2, 1)",
+            "INSERT INTO m VALUES (NULL, 3, 3), (NULL, 4, 4)", "INSERT INTO r VALUES (7, 7)",
+            "INSERT INTO f VALUES (1, 2), (NULL, NULL)",
+        ]:
+            self.assert_like_sqlite(sql)
+
+    def test_violations(self):
+        for sql in [
+            "INSERT INTO t VALUES (1, 1, 9)", "INSERT INTO t VALUES (1, 3, 1)", "INSERT INTO t VALUES (3, 3, 4), (3, 3, 5)",
+            "INSERT INTO t VALUES (3, 3, 0)",
+            "INSERT INTO t VALUES (100, 3, 4)", "INSERT INTO t VALUES (1.0, 1, 7)", "INSERT INTO k VALUES (1, 'c')",
+            "INSERT INTO k VALUES (3, 'a')", "INSERT INTO m VALUES (1, 5, 5)", "UPDATE t SET b = 1 WHERE b = 2",
+            "UPDATE t SET c = 3 WHERE c = 1", "UPDATE t SET a = 2, b = 1 WHERE a = 1 AND b = 1", "UPDATE m SET x = 2 WHERE x = 1",
+        ]:
+            self.assert_like_sqlite(sql)
+
+    def test_create_errors(self):
+        for sql in [
+            "CREATE TABLE u(a, PRIMARY KEY (b))", "CREATE TABLE u(a, UNIQUE (a, b))",
+            "CREATE TABLE u(a, FOREIGN KEY (b) REFERENCES p)",
+            "CREATE TABLE u(a PRIMARY KEY, b, PRIMARY KEY (b))", "CREATE TABLE u(a, b, PRIMARY KEY (a), PRIMARY KEY (b))",
+            "CREATE TABLE u(a, b, FOREIGN KEY (a, b) REFERENCES p)", "CREATE TABLE u(a, b, FOREIGN KEY (a) REFERENCES p(x, y))",
+            "CREATE TABLE u(a, b, FOREIGN KEY (a) REFERENCES p)",
+            "CREATE TABLE u(a, b, FOREIGN KEY (a, c) REFERENCES p(x, y))", "CREATE TABLE u(a, CHECK (z > 0))",
+            "CREATE TABLE u(a, b AS (a + 1), PRIMARY KEY (b))", "CREATE TABLE u(a, b AS (a + 1), PRIMARY KEY (a, b))",
+            "CREATE TABLE u(a, b AS (a + 1), UNIQUE (b))",
+        ]:
+            self.assert_like_sqlite(sql)
+
+    def test_primary_key_columns_reject_null(self):
+        database = self.database()
+        for sql in ["INSERT INTO t VALUES (NULL, 5, 5)", "INSERT INTO t VALUES (5, NULL, 5)"]:
+            with self.subTest(sql=sql), self.assertRaisesRegex(SQLError, "NOT NULL constraint failed: t.[ab]"):
+                database.execute(sql)
+
+    def test_single_integer_key_is_the_rowid(self):
+        self.assert_rows([
+            ("SELECT id, rowid FROM k", [(1, 1), (2, 2)]), ("SELECT rowid, v FROM k WHERE id = 2", [(2, "b")]),
+        ])
+        database = self.database()
+        self.assertEqual([index.name for index in database.table("k").indexes], ["sqlite_autoindex_k_1", "sqlite_autoindex_k_2"])
+        self.assertEqual(database.table("m").unique_keys, ((0,), (1, 2), (2, 1)))
+        self.assertEqual(database.table("r").unique_keys, ((0,), (1,)))
+        self.assertEqual([index.name for index in database.table("t").indexes], ["sqlite_autoindex_t_1", "sqlite_autoindex_t_2"])
+
+    def test_composite_lookup_uses_the_key(self):
+        database = self.database()
+        scans, patched = self.count_scans()
+        with patched:
+            self.assertEqual(database.execute("SELECT c FROM t WHERE a = 1 AND b = 2"), [(2,)])
+            self.assertEqual(database.execute("SELECT c FROM t WHERE a = 1 AND b >= 2"), [(2,)])
+            self.assertEqual(database.execute("SELECT c FROM t WHERE c = 3"), [(3,)])
+        self.assertEqual(scans, [("t", 2), ("t", 2), ("t", 3)])
+
+    def test_failed_statements_change_nothing(self):
+        database = self.database()
+        for sql in ["INSERT INTO t VALUES (5, 5, 5), (1, 1, 7)", "UPDATE t SET c = 3", "UPDATE m SET y = 1, z = 1"]:
+            with self.subTest(sql=sql), self.assertRaisesRegex(SQLError, "constraint failed"): database.execute(sql)
+        self.assertEqual(database.execute("SELECT * FROM t ORDER BY c"), [(1, 1, 1), (1, 2, 2), (2, 1, 3)])
+        self.assertEqual(database.execute("SELECT * FROM m ORDER BY x"), [(1, 1, 1), (2, 1, 2)])
 
 
 class UpdateTest(DatabaseTestCase):
@@ -1746,6 +1823,54 @@ class FileUniqueTest(FileTestCase):
         with self.assertRaisesRegex(SQLError, "UNIQUE constraint failed: t.b"):
             database.execute("INSERT INTO t VALUES (-1, 'K1', 9999, 0)")
         self.assert_file(database, ["SELECT count(*) FROM t"])
+
+    def test_table_constraints_in_files(self):
+        statements = [
+            "CREATE TABLE t(a, b, c UNIQUE, d, PRIMARY KEY (a, b), UNIQUE (d, c), UNIQUE (c))",
+            "CREATE TABLE u(x INTEGER, y TEXT COLLATE nocase, z, UNIQUE (z), PRIMARY KEY (y, x), UNIQUE (x))",
+            "CREATE TABLE w(b UNIQUE, a, UNIQUE (a), UNIQUE (b), PRIMARY KEY (a))",
+            "CREATE TABLE r(a INTEGER, b, PRIMARY KEY (a), UNIQUE (a), UNIQUE (b))",
+        ]
+        database = self.file_database(statements)
+        for n in range(1, 120):
+            database.execute(f"INSERT INTO t VALUES ({n % 7}, {n}, {n}, 'v{n % 3}')")
+            database.execute(f"INSERT INTO u VALUES ({n}, 'k{n % 5}', {n * 2})")
+        database.execute("INSERT INTO w VALUES (1, 2)"); database.execute("INSERT INTO r VALUES (NULL, 1)")
+        database.execute("DELETE FROM t WHERE c % 5 = 0"); database.execute("UPDATE u SET y = 'K' || x WHERE x % 2 = 0")
+        for sql, message in [
+            ("INSERT INTO t VALUES (1, 1, 1000, 'q')", "UNIQUE constraint failed: t.a, t.b"),
+            ("INSERT INTO t VALUES (9, 9, 1, 'q')", "UNIQUE constraint failed: t.c"),
+            ("INSERT INTO u VALUES (2, 'K2', 1)", "UNIQUE constraint failed: u.y, u.x"),
+            ("INSERT INTO u VALUES (500, 'k1', 2)", "UNIQUE constraint failed: u.z"),
+            ("INSERT INTO w VALUES (5, 2)", "UNIQUE constraint failed: w.a"),
+        ]:
+            with self.subTest(sql=sql), self.assertRaisesRegex(SQLError, message): database.execute(sql)
+        database.close()
+        queries = ["SELECT count(*), sum(c) FROM t", "SELECT count(*), sum(z) FROM u", "SELECT * FROM w", "SELECT * FROM r"]
+        self.assert_file(self.file_database(), queries)
+        names = "SELECT name, tbl_name FROM sqlite_schema WHERE type = 'index' ORDER BY name"
+        reference = sqlite3.connect(":memory:")
+        self.addCleanup(reference.close)
+        for sql in statements: reference.execute(sql)
+        self.assertEqual(self.sqlite(names), [reference.execute(names).fetchall()])
+
+    def test_sqlite_table_constraints(self):
+        self.sqlite(
+            "CREATE TABLE t(a, b, c UNIQUE, PRIMARY KEY (b, a), UNIQUE (c, a), CHECK (c > 0))",
+            *(f"INSERT INTO t VALUES ({n % 4}, {n}, {n})" for n in range(1, 60)),
+        )
+        database = self.file_database([
+            "INSERT INTO t VALUES (9, 9, 100)", "DELETE FROM t WHERE c = 4", "UPDATE t SET a = 7 WHERE c = 5",
+        ])
+        for sql, message in [
+            ("INSERT INTO t VALUES (1, 1, 200)", "UNIQUE constraint failed: t.b, t.a"),
+            ("INSERT INTO t VALUES (1, 200, 100)", "UNIQUE constraint failed: t.c"),
+            ("INSERT INTO t VALUES (1, 200, 0)", "CHECK constraint failed: c > 0"),
+        ]:
+            with self.subTest(sql=sql), self.assertRaisesRegex(SQLError, message): database.execute(sql)
+        database.execute("INSERT INTO t VALUES (0, 4, 4)")
+        self.assert_file(database, ["SELECT count(*), sum(c), sum(a) FROM t", "SELECT a, b, c FROM t WHERE b = 4 AND a = 0"])
+        self.assertFalse(database.table("t").read_only)
 
     def test_sqlite_automatic_indexes(self):
         self.sqlite("CREATE TABLE t(a UNIQUE, b)", "INSERT INTO t VALUES (1, 'x'), (2, 'y')")

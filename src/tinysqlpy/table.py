@@ -13,19 +13,28 @@ ROWID = -1
 
 
 class Table:
-    def __init__(self, name: str, columns: tuple[ColumnDef, ...], tree: BTree) -> None:
+    def __init__(
+        self, name: str, columns: tuple[ColumnDef, ...], tree: BTree,
+        primary_key: tuple[int, ...] = (), keys: tuple[tuple[int, ...], ...] = (), primary_slot: int = 0,
+    ) -> None:
         self.name, self.columns, self.tree = name, columns, tree
         self.positions = {fold(column.name): position for position, column in enumerate(columns)}
         self.affinities = tuple(column_affinity(column.type_name) for column in columns)
         self.collations = tuple(find_collation(column.collation or "binary") for column in columns)
-        self.rowid_column = next((
-            position for position, column in enumerate(columns)
-            if column.primary_key and (column.type_name or "").strip("\"'`[]").upper() == "INTEGER"
-        ), None)
-        self.unique_positions = tuple(
-            position for position, column in enumerate(columns)
-            if (column.unique or column.primary_key) and position != self.rowid_column
+        self.primary_key = primary_key or tuple(position for position, column in enumerate(columns) if column.primary_key)
+        self.rowid_column = (
+            self.primary_key[0]
+            if len(self.primary_key) == 1 and (columns[self.primary_key[0]].type_name or "").strip("\"'`[]").upper() == "INTEGER"
+            else None
         )
+        alias = (self.rowid_column,)
+        candidates = [
+            (position,) for position, column in enumerate(columns)
+            if column.unique or (column.primary_key and position != self.rowid_column)
+        ]
+        table_keys = list(keys)
+        if primary_key and primary_key != alias: table_keys.insert(primary_slot, primary_key)
+        self.unique_keys = tuple(dict.fromkeys(candidates + table_keys))
         self.stored = tuple(
             position for position, column in enumerate(columns) if column.generated is None or column.stored
         )

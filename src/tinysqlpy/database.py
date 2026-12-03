@@ -118,8 +118,8 @@ def build_row(table: Table, rowid: int, old: Record, new: dict[int, Value]) -> t
 def finish_row(table: Table, rowid: int, values: list[Value]) -> Record:
     for position, expr in table.generated:
         values[position] = apply_affinity(evaluate(expr, (rowid, *values)), table.affinities[position])
-    for column, value in zip(table.columns, values, strict=True):
-        if value is None and (column.not_null or column.primary_key):
+    for position, (column, value) in enumerate(zip(table.columns, values, strict=True)):
+        if value is None and (column.not_null or position in table.primary_key):
             raise SQLError(f"NOT NULL constraint failed: {table.name}.{column.name}")
     for label, check in table.checks:
         if truth(evaluate(check, (rowid, *values))) is False: raise SQLError(f"CHECK constraint failed: {label}")
@@ -344,8 +344,8 @@ class Database:
             try: table.indexes.append(self.load_index(table, name, root, sql))
             except SQLError: guarded.add(key)
         for key, table in self.tables.items():
-            automatic = sorted(index.positions[0] for index in table.indexes if fold(index.name).startswith(AUTO_INDEX))
-            if automatic != sorted(table.unique_positions): guarded.add(key)
+            automatic = sorted(index.positions for index in table.indexes if fold(index.name).startswith(AUTO_INDEX))
+            if automatic != sorted(table.unique_keys): guarded.add(key)
         for key in guarded:
             if key in self.tables: self.tables[key].read_only = True
         self.stale = False
@@ -360,7 +360,7 @@ class Database:
     def load_auto_index(self, table: Table, name: str, root: Value) -> Index:
         if not isinstance(root, int) or root < 2: raise malformed()
         suffix = fold(name).removeprefix(fold(f"{AUTO_INDEX}{table.name}_"))
-        if not suffix.isdigit() or not 1 <= (number := int(suffix)) <= len(table.unique_positions):
+        if not suffix.isdigit() or not 1 <= (number := int(suffix)) <= len(table.unique_keys):
             raise SQLError("unsupported index")
         return auto_index(table, number, lambda order: IndexTree(self.pager, root, order))
 
@@ -392,7 +392,7 @@ class Database:
         rowid = max((rowid for rowid, _ in schema.scan()), default=0) + 1
         row = ("table", statement.name, statement.name, table.tree.root, schema_sql(sql, statement))
         schema.put(rowid, encode_record(row))
-        for number in range(1, len(table.unique_positions) + 1):
+        for number in range(1, len(table.unique_keys) + 1):
             index = auto_index(table, number, lambda order: IndexTree.create(self.pager, order))
             schema.put(rowid + number, encode_record(("index", index.name, table.name, index.tree.root, None)))
             table.indexes.append(index)

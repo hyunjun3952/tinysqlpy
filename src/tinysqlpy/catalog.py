@@ -7,7 +7,7 @@ from .errors import SQLError, malformed
 from .evaluator import apply_affinity, evaluate, find_collation, fold
 from .index import Index, IndexTree, Order
 from .lexer import Lexer
-from .nodes import ColumnDef, CreateIndex, CreateTable, Expr, Literal
+from .nodes import ColumnDef, CreateIndex, CreateTable, Expr, Literal, TableForeignKey
 from .record import decode_record
 from .table import ROWID, Table
 from .tokens import TokenKind as T
@@ -77,10 +77,10 @@ def build_index(statement: CreateIndex, table: Table, open_tree: Callable[[Order
 
 
 def auto_index(table: Table, number: int, open_tree: Callable[[Order], IndexTree]) -> Index:
-    position = table.unique_positions[number - 1]
-    tree = open_tree(Order([table.collations[position]], [False]))
-    label = f"{table.name}.{table.columns[position].name}"
-    return Index(f"{AUTO_INDEX}{table.name}_{number}", label, (position,), tree, True)
+    positions = table.unique_keys[number - 1]
+    tree = open_tree(Order([table.collations[position] for position in positions], [False] * len(positions)))
+    label = ", ".join(f"{table.name}.{table.columns[position].name}" for position in positions)
+    return Index(f"{AUTO_INDEX}{table.name}_{number}", label, positions, tree, True)
 
 
 def schema_row(payload: bytes) -> tuple[str, str, str, Value, Value]:
@@ -89,20 +89,37 @@ def schema_row(payload: bytes) -> tuple[str, str, str, Value, Value]:
         case _: raise malformed()
 
 
+def resolve(positions: dict[str, int], names: tuple[str, ...], message: str = "no such column: {}") -> tuple[int, ...]:
+    if missing := next((name for name in names if fold(name) not in positions), None): raise SQLError(message.format(missing))
+    return tuple(positions[fold(name)] for name in names)
+
+
+def check_foreign_key(positions: dict[str, int], foreign: TableForeignKey) -> None:
+    if foreign.key.columns and len(foreign.columns) != len(foreign.key.columns):
+        raise SQLError("number of columns in foreign key does not match the number of columns in the referenced table")
+    resolve(positions, foreign.columns, 'unknown column "{}" in foreign key definition')
+
+
 def build_table(statement: CreateTable, tree: BTree) -> Table:
     if len(statement.columns) > MAX_COLUMNS: raise SQLError(f"too many columns on {statement.name}")
-    seen: set[str] = set()
-    for column in statement.columns:
-        if (name := fold(column.name)) in seen: raise SQLError(f"duplicate column name: {column.name}")
-        seen.add(name); check_column(column)
-    if sum(column.primary_key for column in statement.columns) > 1:
+    positions: dict[str, int] = {}
+    for position, column in enumerate(statement.columns):
+        if (name := fold(column.name)) in positions: raise SQLError(f"duplicate column name: {column.name}")
+        positions[name] = position; check_column(column)
+    if sum(column.primary_key for column in statement.columns) + bool(statement.primary_key) > 1:
         raise SQLError(f'table "{statement.name}" has more than one primary key')
     if all(column.generated is not None for column in statement.columns):
         raise SQLError("must have at least one non-generated column")
-    table = Table(statement.name, statement.columns, tree)
+    primary = resolve(positions, statement.primary_key)
+    if any(statement.columns[position].generated is not None for position in primary):
+        raise SQLError("generated columns cannot be part of the PRIMARY KEY")
+    keys = tuple(resolve(positions, names) for names in statement.uniques)
+    for foreign in statement.foreign_keys: check_foreign_key(positions, foreign)
+    table = Table(statement.name, statement.columns, tree, primary, keys, statement.primary_slot)
     table.defaults = default_row(table)
     table.generated = generation_order(table)
-    table.checks = [(check.label, bind(check.expr, table)) for column in statement.columns for check in column.checks]
+    checks = [check for column in statement.columns for check in column.checks] + list(statement.checks)
+    table.checks = [(check.label, bind(check.expr, table)) for check in checks]
     return table
 
 
