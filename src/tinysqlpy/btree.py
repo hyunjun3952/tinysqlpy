@@ -75,9 +75,9 @@ class BTree:
         return self.payload(node.entries[index][1])
 
     def last(self) -> int | None:
-        node, depth = self.load(self.root, MAX_INT, 0), 0
-        while not node.leaf: _, node = self.child(node, len(node.entries) - 1, depth := depth + 1)
-        return node.entries[-1][0] if node.entries else None
+        number, depth = self.root, 0
+        while not (parsed := self.parsed_page(number, depth))[0]: number, depth = int.from_bytes(parsed[2]), depth + 1
+        return parsed[1][-1][0] if parsed[1] else None
 
     def put(self, rowid: int, payload: bytes) -> None: self.change_many({rowid: payload})
 
@@ -151,13 +151,16 @@ class BTree:
         self.pager.parsed[key] = parsed
         while len(self.pager.parsed) > PARSED_BYTES // self.pager.page_size: self.pager.parsed.popitem(last=False)
 
-    def load(self, number: int, bound: int, depth: int) -> Node:
+    def parsed_page(self, number: int, depth: int) -> Parsed:
         if depth > MAX_DEPTH: raise malformed()
         page, start = self.pager.read(number), page_start(number)
         if (parsed := self.pager.parsed.get(key := (page, start, self.pager.usable))) is None:
             parsed = self.parse(page, start)
             if sum(len(value) for _, value in parsed[1]) <= self.pager.usable: self.remember(key, parsed)
-        leaf, entries, right = parsed
+        return parsed
+
+    def load(self, number: int, bound: int, depth: int) -> Node:
+        leaf, entries, right = self.parsed_page(number, depth)
         return Node(leaf, [*entries] if leaf else [*entries, (bound, right)])
 
     def parse(self, page: bytes, start: int) -> Parsed:
