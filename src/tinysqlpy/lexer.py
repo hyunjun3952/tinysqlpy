@@ -137,10 +137,10 @@ class Lexer:
             case "`": return TokenKind.QUOTED_IDENT, (self.quoted("`"), QuoteKind.BACKTICK)
             case "[": return TokenKind.QUOTED_IDENT, (self.quoted("]"), QuoteKind.BRACKET)
             case "?" | ":" | "@" | "$": return TokenKind.PARAM, self.bind_param(c)
-            case _ if c in "0123456789" or (c == "." and "0" <= next_c <= "9"):
-                return (TokenKind.REAL if isinstance(value := self.number(), float) else TokenKind.INTEGER), value
-            case _ if self.is_ident_char(c): return self.ident_or_keyword()
-            case _: return self.operator(), None
+        if c in "0123456789" or (c == "." and "0" <= next_c <= "9"):
+            return (TokenKind.REAL if isinstance(value := self.number(), float) else TokenKind.INTEGER), value
+        if self.is_ident_char(c): return self.ident_or_keyword()
+        return self.operator(), None
 
     def simple_token(self) -> Token | None:
         if (found := SIMPLE_TOKEN.match(self.src, self.pos)) is None: return None

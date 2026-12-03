@@ -144,11 +144,10 @@ class Parser:
         return tuple(items)
 
     def primary(self) -> Expr:
-        match (token := self.peek()).kind:
-            case T.INTEGER | T.REAL | T.STR | T.BLOB: self.advance(); return Literal(token.value)
-            case T.PARAM: self.advance(); return self.param(token.value)
-            case T.LPAREN: self.advance(); return self.group()
-            case _: pass
+        token = self.peek()
+        if token.kind in (T.INTEGER, T.REAL, T.STR, T.BLOB): self.advance(); return Literal(token.value)
+        if token.kind is T.PARAM: self.advance(); return self.param(token.value)
+        if token.kind is T.LPAREN: self.advance(); return self.group()
         match token.value:
             case K.NULL: self.advance(); return Literal(None)
             case K.CURRENT_DATE | K.CURRENT_TIME | K.CURRENT_TIMESTAMP: self.advance(); return Literal(token.value)
@@ -194,12 +193,11 @@ class Parser:
         return node
 
     def name(self) -> str:
-        match (token := self.peek()).kind:
-            case T.IDENT: text = token.text(self.src)
-            case T.QUOTED_IDENT: text = token.value[0]
-            case T.STR: text = token.value
-            case T.KEYWORD if token.value not in RESERVED_KEYWORDS: text = token.text(self.src)
-            case _: raise self.error()
+        token = self.peek(); kind = token.kind
+        if kind is T.IDENT or (kind is T.KEYWORD and token.value not in RESERVED_KEYWORDS): text = token.text(self.src)
+        elif kind is T.QUOTED_IDENT: text = token.value[0]
+        elif kind is T.STR: text = token.value
+        else: raise self.error()
         self.advance()
         return text
 

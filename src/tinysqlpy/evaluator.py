@@ -285,14 +285,17 @@ def pattern_match(node: Like, row: Record) -> int | None:
     return int(regex.fullmatch(as_text(value)) is not None)
 
 
+CAST_AFFINITY: dict[Affinity, Callable[[Value], Value]] = {
+    Affinity.BLOB: lambda value: value if isinstance(value, bytes) else encode_text(as_text(value)),
+    Affinity.TEXT: as_text,
+    Affinity.INTEGER: to_int,
+    Affinity.REAL: lambda value: float(to_number(value)),
+}
+
+
 def cast(value: Value, type_name: str) -> Value:
     if value is None: return None
-    match column_affinity(type_name):
-        case Affinity.BLOB: return value if isinstance(value, bytes) else encode_text(as_text(value))
-        case Affinity.TEXT: return as_text(value)
-        case Affinity.INTEGER: return to_int(value)
-        case Affinity.REAL: return float(to_number(value))
-        case _: pass
+    if convert := CAST_AFFINITY.get(column_affinity(type_name)): return convert(value)
     if isinstance(value, int | float): return value
     number = to_number(value)
     return int(number) if isinstance(number, float) and MIN_INT < number < MAX_INT and number.is_integer() else number

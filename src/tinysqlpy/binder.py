@@ -124,8 +124,7 @@ def is_constant(node: Expr) -> bool:
         case Literal(): return True
         case Param(): return False
         case Column(): return truth_name(node, None) is not None
-        case _:
-            if parts := children(node): return all(map(is_constant, parts))
+    if parts := children(node): return all(map(is_constant, parts))
     raise unsupported(node)
 
 
