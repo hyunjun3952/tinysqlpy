@@ -94,12 +94,6 @@ def recover(path: str, file: IO[bytes]) -> None:
     discard_journal(path)
 
 
-def new_header(page_size: int) -> bytes:
-    header = bytearray(page_size)
-    struct.pack_into(">16sH6B", header, 0, MAGIC, page_size % 65535, 1, 1, 0, 64, 32, 32)
-    return bytes(header)
-
-
 def open_file(path: str, create: bool) -> IO[bytes]:
     try:
         try: return open(path, "r+b")
@@ -223,7 +217,9 @@ class Pager:
         self.size += 1
         if self.size == PENDING_BYTE // self.page_size + 1:
             self.put(self.size, bytes(self.page_size)); self.size += 1
-        self.put(self.size, new_header(self.page_size) if self.size == 1 else bytes(self.page_size))
+        page = bytearray(self.page_size)
+        if self.size == 1: struct.pack_into(">16sH6B", page, 0, MAGIC, self.page_size % 65535, 1, 1, 0, 64, 32, 32)
+        self.put(self.size, bytes(page))
         return self.size
 
     def trunk(self, number: int) -> tuple[int, int, bytearray]:
@@ -261,15 +257,12 @@ class Pager:
         self.write(number, struct.pack(">II", head, 0).ljust(self.page_size, b"\x00"))
         self.set_header(FREE_HEAD, number)
 
-    def stamp(self) -> None:
+    def commit(self) -> None:
+        if not self.dirty: return
         counter, page = self.header(24) + 1, bytearray(self.read(1))
         for offset, value in ((24, counter), (28, self.size), (44, 4), (56, 1), (92, counter), (96, 3_045_000)):
             struct.pack_into(">I", page, offset, value & 0xffffffff)
         self.write(1, bytes(page))
-
-    def commit(self) -> None:
-        if not self.dirty: return
-        self.stamp()
         if self.file is not None: self.save(self.file)
         self.cache.update(self.dirty)
         self.committed, self.counter = self.size, self.cache[1][24:28]

@@ -49,12 +49,6 @@ def tree_too_large() -> SQLError: return SQLError("expression tree is too large"
 def unique_error(label: str) -> SQLError: return SQLError(f"UNIQUE constraint failed: {label}")
 
 
-def not_null_error(label: str) -> SQLError: return SQLError(f"NOT NULL constraint failed: {label}")
-
-
-def check_error(label: str) -> SQLError: return SQLError(f"CHECK constraint failed: {label}")
-
-
 def multiple_primary_keys(table: str) -> SQLError: return SQLError(f'table "{table}" has more than one primary key')
 
 

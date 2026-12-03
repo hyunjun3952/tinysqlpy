@@ -9,7 +9,7 @@ from .aggregates import compute, representative
 from .binder import Scope, bind, find_call, lift, require_shallow
 from .btree import BTree
 from .catalog import AUTO_INDEX, auto_index, build_index, build_table, require_supported, schema_row, schema_sql
-from .errors import SQLError, check_error, locked, malformed, no_such, not_null_error, reserved_name, unique_error
+from .errors import SQLError, locked, malformed, no_such, reserved_name, unique_error
 from .evaluator import (
     apply_affinity,
     collate,
@@ -112,18 +112,14 @@ def build_row(table: Table, rowid: int, old: Record, new: dict[int, Value]) -> t
     values = [apply_affinity(new[position], table.affinities[position]) if position in new else value
               for position, value in enumerate(old)]
     if table.rowid_column is not None: values[table.rowid_column] = rowid
-    return rowid, finish_row(table, rowid, values)
-
-
-def finish_row(table: Table, rowid: int, values: list[Value]) -> Record:
     for position, expr in table.generated:
         values[position] = apply_affinity(evaluate(expr, (rowid, *values)), table.affinities[position])
     for position, (column, value) in enumerate(zip(table.columns, values, strict=True)):
         if value is None and (column.not_null or position in table.primary_key):
-            raise not_null_error(f"{table.name}.{column.name}")
+            raise SQLError(f"NOT NULL constraint failed: {table.name}.{column.name}")
     for label, check in table.checks:
-        if truth(evaluate(check, (rowid, *values))) is False: raise check_error(label)
-    return tuple(values)
+        if truth(evaluate(check, (rowid, *values))) is False: raise SQLError(f"CHECK constraint failed: {label}")
+    return rowid, tuple(values)
 
 
 def bind_optional(
@@ -155,11 +151,6 @@ def rowid_key(where: Expr | None, table: Table) -> int | None:
         case _: return None
 
 
-def ordinal(number: int) -> str:
-    if number % 100 in (11, 12, 13): return f"{number}th"
-    return f"{number}{ {1: 'st', 2: 'nd', 3: 'rd'}.get(number % 10, 'th') }"
-
-
 def bind_order(
     node: Expr, term: int, table: Scope | Table | None, results: list[Expr], aliases: dict[str, Expr], clause: str
 ) -> Expr:
@@ -171,7 +162,8 @@ def bind_order(
         case _: pass
     if (number := integer_literal(node)) is None: return bind(node, table, aliases, calls=True)
     if 1 <= number <= len(results): return results[number - 1]
-    raise SQLError(f"{ordinal(term)} {clause} BY term out of range - should be between 1 and {len(results)}")
+    suffix = "th" if term % 100 in (11, 12, 13) else {1: "st", 2: "nd", 3: "rd"}.get(term % 10, "th")
+    raise SQLError(f"{term}{suffix} {clause} BY term out of range - should be between 1 and {len(results)}")
 
 
 def group_rows(rows: list[Record], keys: list[Expr]) -> list[list[Record]]:
@@ -217,12 +209,6 @@ def sort_rows(rows: list[Record], term: OrderTerm, expr: Expr) -> None:
         value = run(row)
         return (value is None) == nulls_high, sort_key(collate(value, collation))
     rows.sort(key=key, reverse=term.descending)
-
-
-def limit_rows(rows: list[Record], limit: Expr | None, offset: Expr | None) -> list[Record]:
-    start = 0 if offset is None else max(require_integer(evaluate(offset)), 0)
-    if limit is None or (count := require_integer(evaluate(limit))) < 0: return rows[start:]
-    return rows[start:start + count]
 
 
 class Database:
@@ -551,4 +537,6 @@ class Database:
         if calls or keys: rows = aggregate_rows(group_rows(rows, keys), slots, calls, width)
         for term, expr in reversed(order): sort_rows(rows, term, expr)
         runs = [compile_expr(result) for result in results]
-        return [tuple(run(row) for run in runs) for row in limit_rows(rows, limit, offset)]
+        start = 0 if offset is None else max(require_integer(evaluate(offset)), 0)
+        if limit is None or (count := require_integer(evaluate(limit))) < 0: count = len(rows)
+        return [tuple(run(row) for run in runs) for row in rows[start:start + count]]

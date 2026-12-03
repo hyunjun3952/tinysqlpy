@@ -11,7 +11,7 @@ from .nodes import ColumnDef, CreateIndex, CreateTable, Expr, Literal, TableFore
 from .record import decode_record
 from .table import ROWID, Table
 from .tokens import TokenKind as T
-from .values import Record, Value
+from .values import Value
 
 MAX_COLUMNS = 2000
 AUTO_INDEX = "sqlite_autoindex_"
@@ -40,13 +40,6 @@ def generation_order(table: Table) -> list[tuple[int, Expr]]:
     try: return [(position, exprs[position]) for position in TopologicalSorter(graph).static_order()]
     except CycleError as error:
         raise SQLError(f'generated column loop on "{table.columns[error.args[1][0]].name}"') from None
-
-
-def default_row(table: Table) -> Record:
-    return tuple(
-        apply_affinity(evaluate(bind(column.default or Literal(None), None)), affinity)
-        for column, affinity in zip(table.columns, table.affinities, strict=True)
-    )
 
 
 def schema_sql(sql: str, statement: CreateTable | CreateIndex) -> str:
@@ -112,7 +105,10 @@ def build_table(statement: CreateTable, tree: BTree) -> Table:
     keys = tuple(resolve(positions, names) for names in statement.uniques)
     for foreign in statement.foreign_keys: check_foreign_key(positions, foreign)
     table = Table(statement.name, statement.columns, tree, primary, keys, statement.primary_slot)
-    table.defaults = default_row(table)
+    table.defaults = tuple(
+        apply_affinity(evaluate(bind(column.default or Literal(None), None)), affinity)
+        for column, affinity in zip(table.columns, table.affinities, strict=True)
+    )
     table.generated = generation_order(table)
     checks = [check for column in statement.columns for check in column.checks] + list(statement.checks)
     table.checks = [(check.label, bind(check.expr, table)) for check in checks]
